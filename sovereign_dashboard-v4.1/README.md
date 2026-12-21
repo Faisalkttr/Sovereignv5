@@ -168,3 +168,9 @@ Use the "Verify entire grid" tab any time you edit `structural_grid.py`.
 - Portfolio Engine position limits use `target_weight` and verify the grid sums to 100%.
 - Home.py: failed Yahoo fetches are no longer cached for 30 minutes, CSV export, deployment totals,
   cache-clear button, and the Macro page's reading is picked up automatically in the same session.
+
+## Quality Engine v2.0 (sovereignv5)
+- Score now has Financial Strength (latest year), Financial Durability (multi-year medians, positive-FCF share, margin stability, leverage trend) and Shareholder Discipline (multi-year dilution). Data Confidence is reported separately.
+- Negative EBITDA is scored differently from unavailable EBITDA. Business-model profiles exist for financial, REIT, utility, semiconductor and royalty names; the financial, REIT and royalty profiles are flagged for manual review.
+- `deployment_cap` (score tiers and data confidence, most restrictive wins) is read by Home.py.
+- Limits: Yahoo gives ~4 annual periods; every threshold, weight, confidence cut-off and cap is unbacktested policy.

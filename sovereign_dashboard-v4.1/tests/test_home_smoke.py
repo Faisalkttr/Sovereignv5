@@ -76,3 +76,27 @@ def test_home_recovers_from_stale_structural_grid_module(monkeypatch):
     at = AppTest.from_file(HOME, default_timeout=120).run()
     assert not at.exception, [e.value for e in at.exception]
     assert hasattr(sys.modules["structural_grid"], "aggregate_by_ticker")
+
+
+def _deployed(at):
+    m = {x.label: x.value for x in at.metric}
+    return float(m["Suggested deployment"].replace(",", ""))
+
+
+def test_quality_v2_cap_limits_home_deployment(monkeypatch):
+    _patch(monkeypatch)
+    base = {"classification": "🟢", "quality_score": 80.0}
+
+    def run(extra):
+        import streamlit as st
+        st.cache_resource.clear()  # Home caches successful scans per ticker
+        monkeypatch.setattr(quality_engine, "compute_quality_score", lambda t, m: {**base, **extra})
+        at = AppTest.from_file(HOME, default_timeout=120).run()
+        at.multiselect(key="grid_sections").set_value(["INFRA"]).run()
+        at.button(key="grid_run").click().run()
+        assert not at.exception
+        return _deployed(at)
+
+    free = run({})
+    capped = run({"deployment_cap": 0.0, "confidence_label": "Insufficient"})
+    assert free > 0 and capped == 0.0
