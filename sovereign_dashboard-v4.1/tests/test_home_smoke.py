@@ -13,8 +13,8 @@ def _patch(monkeypatch, fail=False):
     def fake_val(ticker, years):
         if fail:
             return None, "Yahoo unavailable", "annual", ""
-        idx = pd.date_range("2022-01-01", periods=300)
-        ps = pd.Series(np.linspace(4, 6, 300), index=idx)
+        idx = pd.date_range("2020-01-01", periods=1600)
+        ps = pd.Series(np.linspace(4, 6, 1600), index=idx)
         return pd.DataFrame({"PS_Ratio": ps}), None, "quarterly", ""
 
     class FakeEngine:
@@ -100,3 +100,30 @@ def test_quality_v2_cap_limits_home_deployment(monkeypatch):
     free = run({})
     capped = run({"deployment_cap": 0.0, "confidence_label": "Insufficient"})
     assert free > 0 and capped == 0.0
+
+
+def _table_text(at):
+    return " ".join(str(df.value.to_string()) for df in at.dataframe)
+
+
+def test_core_gate_and_macro_only_mode(monkeypatch):
+    _patch(monkeypatch)
+    from structural_grid import CORE_ELIGIBLE_TICKERS
+    base = {"classification": "x", "quality_score": 80.0}
+
+    def run(extra):
+        import streamlit as st
+        st.cache_resource.clear()
+        monkeypatch.setattr(quality_engine, "compute_quality_score", lambda t, m: {**base, **extra})
+        at = AppTest.from_file(HOME, default_timeout=120).run()
+        at.multiselect(key="grid_sections").set_value(["INFRA"]).run()
+        at.button(key="grid_run").click().run()
+        assert not at.exception, [e.value for e in at.exception]
+        return _table_text(at)
+
+    passing = run({"confidence_label": "High"})
+    failing = run({"confidence_label": "Low"})
+    if any(t in passing for t in CORE_ELIGIBLE_TICKERS):
+        assert "Deployment-eligible core" in passing
+        assert "not eligible" in failing and "Deployment-eligible core" not in failing
+    assert "Tactical" in passing

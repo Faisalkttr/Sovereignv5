@@ -1,0 +1,114 @@
+import itertools
+
+import numpy as np
+import pandas as pd
+
+from engines import valuation_engine as ve
+
+FLOORS = {"crunch": 0.10, "transition": 0.25, "expansion": 0.35}
+MODES = {"crunch": "🔴 Forced System Crunch", "transition": "🟡 Transition", "expansion": "🟢 Expansion Mode"}
+
+
+def series(n_days=1600, start="2020-01-01", seed=0):
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range(start, periods=n_days)
+    return pd.Series(5 + rng.normal(0, 0.5, n_days).cumsum() * 0.02 + rng.normal(0, 0.3, n_days), index=idx)
+
+
+def test_consensus_review_example_is_conflicting_not_deep_value():
+    # review: z=-2.2, robust z=+0.5, percentile 97
+    v = ve.classify_valuation_consensus(-2.2, 0.5, 97, 2.0)
+    assert v["signal"] == "CONFLICTING"
+    # legacy engine calls the same inputs Deep Value (documents the v4 behaviour being replaced)
+    legacy = ve.sovereign_allocation_engine("X", True, -2.2, 0.5, 2.0, 97, 0.0, "Expansion", FLOORS)
+    assert "Value Zone" in legacy[0]
+
+
+def test_two_votes_needed():
+    assert ve.classify_valuation_consensus(-2.5, -2.3, 50, 2.0)["signal"] == "DEEP_VALUE"
+    assert ve.classify_valuation_consensus(-2.5, 0.0, 50, 2.0)["signal"] == "NORMAL"      # lone vote unconfirmed
+    assert ve.classify_valuation_consensus(2.5, 2.3, 50, 2.0)["signal"] == "PRESSURE"
+    assert ve.classify_valuation_consensus(0.0, 0.0, 97, 2.0)["signal"] == "PREMIUM"      # lone expensive vote: cautious
+    assert ve.classify_valuation_consensus(0.0, 0.0, 50, 2.0)["signal"] == "NORMAL"
+    assert ve.classify_valuation_consensus(-2.5, -2.5, 85, 2.0)["signal"] == "CONFLICTING"  # cheap vs premium band
+
+
+def test_insufficient_history_is_not_neutral():
+    assert ve.classify_valuation_consensus(0, 0, 50, 2.0, history_sufficient=False)["signal"] == \
+        "INSUFFICIENT_VALUATION_HISTORY"
+    s = series(20)
+    d = ve.valuation_decision(s, s.iloc[-1], True, 2.0, MODES["expansion"], FLOORS)
+    assert d["signal"] == "INSUFFICIENT_VALUATION_HISTORY" and d["multiplier"] == 0.25
+    t = ve.valuation_decision(s, s.iloc[-1], False, 2.0, MODES["expansion"], FLOORS)
+    assert t["multiplier"] == 0.0 and "Insufficient" in t["status"]
+
+
+def test_independent_observations_not_daily_count():
+    s = series(1600)  # ~4.4 years
+    q = ve.assess_valuation_history(s, "quarterly")
+    a = ve.assess_valuation_history(s, "annual (latest FFO anchor)")
+    assert q["confidence_label"] == "High" and a["confidence_label"] == "Insufficient"
+    assert q["independent_obs"] > 4 * a["independent_obs"] * 0.99
+    assert q["pit_basis"] == "estimated"
+    assert ve.assess_valuation_history(series(25), "quarterly")["confidence_label"] == "Insufficient"
+
+
+def test_matrix_matches_v4_reference_for_unambiguous_states():
+    cases = {"DEEP_VALUE": (-3, -3, 5), "PRESSURE": (3, 3, 97), "PREMIUM": (1.5, 0.0, 50), "NORMAL": (0, 0, 50)}
+    for (state, (z, rz, pct)), core, regime in itertools.product(cases.items(), (True, False), MODES):
+        _, legacy, _, _ = ve.sovereign_allocation_engine("X", core, z, rz, 2.0, pct, 0.0, MODES[regime], FLOORS)
+        assert ve._state_multiplier(state, core, regime, FLOORS) == legacy, (state, core, regime)
+
+
+def test_conflicting_gets_half_of_normal(monkeypatch):
+    s = series()
+    monkeypatch.setattr(ve, "classify_valuation_consensus",
+                        lambda *a, **k: {"signal": "CONFLICTING", "under_votes": ["Z"], "over_votes": ["Pct"]})
+    d = ve.valuation_decision(s, s.iloc[-1], True, 2.0, MODES["expansion"], FLOORS)
+    assert d["status"] == "🟣 Conflicting Signals" and d["multiplier"] == 0.5
+
+
+def test_fundamentals_assessment():
+    cols = pd.to_datetime(["2025-12-31", "2024-12-31", "2023-12-31", "2022-12-31"])
+    inc = pd.DataFrame({"Total Revenue": [700, 800, 900, 1000], "EBIT": [20, 80, 150, 200]},
+                       index=cols).T
+    cf = pd.DataFrame({"Operating Cash Flow": [10, 60, 100, 150], "Capital Expenditure": [-40, -40, -40, -40]},
+                      index=cols).T
+    bad = ve.assess_fundamentals(inc, cf)
+    assert bad["status"] == "Deteriorating" and len(bad["warnings"]) == 3
+    good_inc = pd.DataFrame({"Total Revenue": [1100, 1000, 900, 800], "EBIT": [220, 200, 180, 160]}, index=cols).T
+    good_cf = pd.DataFrame({"Operating Cash Flow": [250, 220, 190, 160], "Capital Expenditure": [-40] * 4},
+                           index=cols).T
+    assert ve.assess_fundamentals(good_inc, good_cf)["status"] == "Supported"
+    assert ve.assess_fundamentals(pd.DataFrame(), pd.DataFrame())["status"] == "Unavailable"
+
+
+def _cheap_series():
+    s = series(1700, seed=3)
+    s.iloc[-1] = s.min() - 3.0 * s.std()   # today far below its history
+    return s
+
+
+def test_value_trap_downgrades_deep_value_to_normal_multiplier():
+    s = _cheap_series()
+    base = ve.valuation_decision(s, s.iloc[-1], True, 2.0, MODES["expansion"], FLOORS)
+    assert base["signal"] == "DEEP_VALUE" and base["multiplier"] == 1.5
+    trap = ve.valuation_decision(s, s.iloc[-1], True, 2.0, MODES["expansion"], FLOORS,
+                                 fundamentals={"status": "Deteriorating", "warnings": ["revenue shrinking"]})
+    assert "Fundamentals Deteriorating" in trap["status"] and trap["multiplier"] == 1.0
+    ok = ve.valuation_decision(s, s.iloc[-1], True, 2.0, MODES["expansion"], FLOORS,
+                               fundamentals={"status": "Supported", "warnings": []})
+    assert ok["multiplier"] == 1.5
+
+
+def test_regime_neutral_vs_legacy_tiers():
+    s = _cheap_series()
+    neutral = ve.valuation_decision(s, s.iloc[-1], False, 2.0, MODES["expansion"], FLOORS)["multiplier"]
+    crunch = ve.valuation_decision(s, s.iloc[-1], False, 2.0, MODES["crunch"], FLOORS)["multiplier"]
+    assert neutral == 1.0 and crunch == 0.25
+
+
+def test_decision_reports_estimated_point_in_time_basis():
+    s = series()
+    d = ve.valuation_decision(s, s.iloc[-1], True, 2.0, MODES["expansion"], FLOORS)
+    assert any("not actual filing dates" in r for r in d["reasons"])

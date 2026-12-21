@@ -174,3 +174,11 @@ Use the "Verify entire grid" tab any time you edit `structural_grid.py`.
 - Negative EBITDA is scored differently from unavailable EBITDA. Business-model profiles exist for financial, REIT, utility, semiconductor and royalty names; the financial, REIT and royalty profiles are flagged for manual review.
 - `deployment_cap` (score tiers and data confidence, most restrictive wins) is read by Home.py.
 - Limits: Yahoo gives ~4 annual periods; every threshold, weight, confidence cut-off and cap is unbacktested policy.
+
+## Valuation Engine v5.0 (sovereignv5)
+- v4.2.1 data pipeline and `sovereign_allocation_engine` are kept as the reference. v5 adds `valuation_decision()`.
+- Consensus classification: Deep Value / Pressure need >=2 agreeing indicators; opposing indicators give "Conflicting Signals" (half the Normal-range multiplier). Fewer than 30 observations, or too few independent reporting periods, give INSUFFICIENT_VALUATION_HISTORY, not a neutral z=0 / percentile 50.
+- Fundamental cross-check (revenue trend, operating margin vs its median, FCF sign) is fetched only for Deep Value names; Deteriorating caps them at the Normal-range multiplier.
+- Core eligibility gate in Home.py: a structural-core name keeps core floors only with Quality score >= 50 and High/Moderate quality confidence; otherwise valuation treats it as tactical.
+- Macro: new default "Macro Engine only" runs valuation regime-neutral and uses governed_target / 0.80 as the one macro multiplier. The legacy double-tier mode is selectable.
+- Limits: history is still rebuilt with a fixed 45-day lag (labelled "estimated"), not actual filing dates. All cut-offs are unbacktested policy.

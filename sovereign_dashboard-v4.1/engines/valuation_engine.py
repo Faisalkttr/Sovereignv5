@@ -71,7 +71,7 @@ import streamlit as st
 import yfinance as yf
 
 
-MODEL_VERSION = "v4.2.1-Sector-Valuation"
+MODEL_VERSION = "v5.0-Consensus-Valuation"  # v4.2.1 matrix kept as reference
 
 STATUS_LEGEND = {
     "💎 Value Zone": "Valuation is materially below historical range by multiple metrics.",
@@ -1505,6 +1505,311 @@ def sovereign_allocation_engine(
         )
 
     return status_stance, allocation_multiplier, explanation, distribution_reliability
+
+
+# ======================================================================
+# VALUATION ENGINE v5.0 LAYER
+# ----------------------------------------------------------------------
+# The v4.2.1 functions above (sovereign_allocation_engine, the data
+# pipeline) are kept unchanged as the REFERENCE implementation. v5.0 adds:
+#   1. History evidence assessment (no more neutral z=0 / pct=50 fill-ins)
+#   2. Consensus classification (>=2 agreeing indicators; contradictions
+#      are "Conflicting", not first-match-wins)
+#   3. Fundamental cross-check (is historical cheapness economically
+#      justified?) using growth / margin / cash TRENDS only -- it does not
+#      score business quality (Quality Engine) or priced-in growth
+#      (Expectations Engine)
+#   4. A regime-neutral mode so the Macro Engine can own regime policy
+#   5. A decision function that returns status, multiplier, confidence and
+#      the reasons in one dict
+# All cut-offs below are stated policy proposals, NOT backtested.
+# ======================================================================
+
+# --- history evidence -------------------------------------------------
+MIN_DAILY_OBSERVATIONS = 30           # v4 threshold, now treated as insufficient, not neutral
+HISTORY_CONFIDENCE_BANDS = [(16, "High"), (10, "Moderate"), (6, "Low"), (-np.inf, "Insufficient")]
+# Independent observations ~= years of history x reporting periods per year:
+# a daily P/S moves with price, but the denominator only changes when a report lands.
+
+# --- classification votes ---------------------------------------------
+DEEP_VALUE_PERCENTILE = 10
+PRESSURE_PERCENTILE = 95
+PREMIUM_PERCENTILE = 80
+MIN_CONSENSUS_VOTES = 2
+
+# --- deployment policy for states the v4 matrix did not have ----------
+CONFLICT_FACTOR = 0.50                # Conflicting signals: this fraction of the Normal-range multiplier
+INSUFFICIENT_MULT = {"core": 0.25, "tactical": 0.0}   # no valuation evidence -> minimal / no new capital
+LOW_CONFIDENCE_FACTOR = 0.75          # Low history confidence scales the multiplier
+
+# --- fundamental cross-check ------------------------------------------
+FUND_MIN_POINTS = 3
+FUND_MARGIN_DROP = 0.05               # operating margin this far below its own median = deteriorating
+FUND_DETERIORATING_POINTS = 2         # of 3 warning signs
+
+
+def _regime_from_mode(macro_mode):
+    m = str(macro_mode)
+    if "Crunch" in m:
+        return "crunch"
+    if "Transition" in m:
+        return "transition"
+    return "expansion"
+
+
+def _periods_per_year(report_freq):
+    f = str(report_freq).lower()
+    return 4 if "quarter" in f else 1
+
+
+def assess_valuation_history(series, report_freq="quarterly", pit_basis="estimated"):
+    """
+    Evidence behind the historical distribution. Returns n_obs (daily points),
+    span_years, independent_obs (span x reporting periods/yr), confidence_label,
+    sufficient (bool) and pit_basis.
+
+    pit_basis: the engine reconstructs history with a FIXED REPORTING_LAG_DAYS lag,
+    not actual filing dates, so it is always labelled "estimated".
+    """
+    clean = series.replace([np.inf, -np.inf], np.nan).dropna() if series is not None else pd.Series(dtype=float)
+    n = int(len(clean))
+    span = np.nan
+    if n >= 2:
+        try:
+            span = (pd.to_datetime(clean.index[-1]) - pd.to_datetime(clean.index[0])).days / 365.25
+        except Exception:
+            span = n / 252.0
+    independent = float(span * _periods_per_year(report_freq)) if span == span else 0.0
+    label = "Insufficient"
+    for floor, name in HISTORY_CONFIDENCE_BANDS:
+        if independent >= floor:
+            label = name
+            break
+    if n < MIN_DAILY_OBSERVATIONS:
+        label = "Insufficient"
+    return {"n_obs": n, "span_years": span, "independent_obs": independent,
+            "confidence_label": label, "sufficient": label != "Insufficient", "pit_basis": pit_basis}
+
+
+def classify_valuation_consensus(z_score, robust_z_score, percentile, z_threshold, history_sufficient=True):
+    """
+    Consensus classification. Signals: DEEP_VALUE, PRESSURE, PREMIUM, NORMAL,
+    CONFLICTING, INSUFFICIENT_VALUATION_HISTORY.
+
+    Undervaluation votes: z <= -T, robust z <= -T, percentile <= 10.
+    Overvaluation votes:  z >=  T, robust z >=  T, percentile >= 95.
+    DEEP_VALUE / PRESSURE need >= 2 agreeing votes and none opposing.
+    Any vote each way, or a vote against a premium reading, is CONFLICTING.
+    One extreme overvaluation vote is read as PREMIUM (cautious on the expensive side);
+    one lone undervaluation vote stays NORMAL (unconfirmed).
+    """
+    vals = (z_score, robust_z_score, percentile)
+    if not history_sufficient or any(v is None or (isinstance(v, float) and np.isnan(v)) for v in vals):
+        return {"signal": "INSUFFICIENT_VALUATION_HISTORY", "under_votes": [], "over_votes": []}
+
+    under, over = [], []
+    if z_score <= -z_threshold:
+        under.append(f"Z-score {z_score:.2f}")
+    if robust_z_score <= -z_threshold:
+        under.append(f"Robust Z {robust_z_score:.2f}")
+    if percentile <= DEEP_VALUE_PERCENTILE:
+        under.append(f"Percentile {percentile:.1f}")
+    if z_score >= z_threshold:
+        over.append(f"Z-score {z_score:.2f}")
+    if robust_z_score >= z_threshold:
+        over.append(f"Robust Z {robust_z_score:.2f}")
+    if percentile >= PRESSURE_PERCENTILE:
+        over.append(f"Percentile {percentile:.1f}")
+
+    premium_band = ((1.0 <= z_score < z_threshold) or (1.0 <= robust_z_score < z_threshold)
+                    or (PREMIUM_PERCENTILE <= percentile < PRESSURE_PERCENTILE))
+
+    if under and (over or premium_band):
+        signal = "CONFLICTING"
+    elif len(under) >= MIN_CONSENSUS_VOTES:
+        signal = "DEEP_VALUE"
+    elif len(over) >= MIN_CONSENSUS_VOTES:
+        signal = "PRESSURE"
+    elif over or premium_band:
+        signal = "PREMIUM"
+    else:
+        signal = "NORMAL"
+    return {"signal": signal, "under_votes": under, "over_votes": over}
+
+
+def assess_fundamentals(income, cashflow):
+    """
+    Pure cross-check of whether historical cheapness might be justified by
+    deteriorating economics. Looks at TRENDS only (revenue CAGR, operating
+    margin vs its own median, FCF margin sign). Status:
+      Supported | Mixed | Deteriorating | Unavailable
+    Thresholds are unvalidated policy. Needs >= FUND_MIN_POINTS annual points.
+    """
+    def row(df, cands):
+        if df is None or df.empty:
+            return pd.Series(dtype=float)
+        label = _first_present(df, cands)
+        if label is None:
+            return pd.Series(dtype=float)
+        s = pd.to_numeric(df.loc[label], errors="coerce").dropna()
+        try:
+            s.index = pd.to_datetime(s.index)
+            s = s.sort_index()
+        except Exception:
+            s = s.iloc[::-1]
+        return s
+
+    rev = row(income, ["Total Revenue", "TotalRevenue", "Operating Revenue", "Revenue"])
+    ebit = row(income, ["EBIT", "Operating Income", "OperatingIncome"])
+    ocf = row(cashflow, ["Operating Cash Flow", "OperatingCashFlow"])
+    capex = row(cashflow, ["Capital Expenditure", "CapitalExpenditure"])
+
+    out = {"status": "Unavailable", "points": 0, "revenue_cagr": np.nan, "operating_margin_latest": np.nan,
+           "operating_margin_median": np.nan, "fcf_margin_latest": np.nan, "warnings": []}
+    if len(rev) < FUND_MIN_POINTS or (rev <= 0).all():
+        return out
+
+    warnings = 0
+    if rev.iloc[0] > 0:
+        out["revenue_cagr"] = float((rev.iloc[-1] / rev.iloc[0]) ** (1.0 / (len(rev) - 1)) - 1.0)
+        if out["revenue_cagr"] < 0:
+            warnings += 1
+            out["warnings"].append(f"revenue shrinking ({out['revenue_cagr']:.1%}/yr)")
+    opm = (ebit / rev).dropna() if not ebit.empty else pd.Series(dtype=float)
+    if len(opm) >= FUND_MIN_POINTS:
+        out["operating_margin_latest"], out["operating_margin_median"] = float(opm.iloc[-1]), float(opm.median())
+        if opm.iloc[-1] <= opm.median() - FUND_MARGIN_DROP:
+            warnings += 1
+            out["warnings"].append(f"operating margin {opm.iloc[-1]:.1%} vs median {opm.median():.1%}")
+    if not ocf.empty and not capex.empty:
+        fcf = (ocf - capex.abs()).dropna()
+        common = fcf.index.intersection(rev.index)
+        if len(common):
+            fm = float(fcf[common[-1]] / rev[common[-1]])
+            out["fcf_margin_latest"] = fm
+            if fm < 0:
+                warnings += 1
+                out["warnings"].append(f"negative FCF margin ({fm:.1%})")
+
+    out["points"] = int(len(rev))
+    out["status"] = ("Deteriorating" if warnings >= FUND_DETERIORATING_POINTS
+                     else "Mixed" if warnings == 1 else "Supported")
+    return out
+
+
+class _FundamentalFetchError(Exception):
+    pass
+
+
+@st.cache_data(ttl=86400)
+def _cached_fundamental_cross_check(ticker: str):
+    stock = yf.Ticker(ticker)
+    income = _safe_get_df(stock, "financials")
+    cashflow = _safe_get_df(stock, "cashflow")
+    if income.empty:
+        raise _FundamentalFetchError("no income statement")   # failures are not cached
+    return assess_fundamentals(income, cashflow)
+
+
+def get_fundamental_cross_check(ticker: str):
+    """Cached (24h, successes only). Never raises; returns an 'Unavailable' dict on failure."""
+    try:
+        return _cached_fundamental_cross_check(ticker)
+    except Exception:
+        return {"status": "Unavailable", "points": 0, "warnings": []}
+
+
+def _state_multiplier(state, is_core, regime, floors):
+    """The v4.2.1 decision matrix, state x core/tactical x regime (mirrors sovereign_allocation_engine)."""
+    core = bool(is_core)
+    if state == "DEEP_VALUE":
+        if regime == "crunch":
+            return max(floors["crunch"], 0.50) if core else 0.25
+        return ({"transition": 1.25, "expansion": 1.50}[regime] if core
+                else {"transition": 0.75, "expansion": 1.00}[regime])
+    if state == "PRESSURE":
+        return floors[regime] if core else 0.0
+    if state == "PREMIUM":
+        return ({"crunch": 0.15, "transition": 0.40, "expansion": 0.60}[regime] if core
+                else {"crunch": 0.0, "transition": 0.25, "expansion": 0.50}[regime])
+    return ({"crunch": 0.25, "transition": 0.50, "expansion": 1.00}[regime] if core
+            else {"crunch": 0.0, "transition": 0.35, "expansion": 0.75}[regime])
+
+
+_STATE_LABELS = {
+    "DEEP_VALUE": "💎 Value Zone", "PREMIUM_CORE": "🟡 Core Premium Accumulation",
+    "PREMIUM_TACT": "🟡 Tactical Premium Zone", "NORMAL": "✅ Normal Range",
+    "CONFLICT": "🟣 Conflicting Signals", "INSUFFICIENT": "⚪ Insufficient Valuation History",
+    "VALUE_TRAP": "⚠️ Cheap, Fundamentals Deteriorating",
+}
+
+
+def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors,
+                       report_freq="quarterly", fundamentals=None):
+    """
+    v5.0 decision. `series` is the historical ratio series, `current` today's value.
+    `macro_mode` selects the regime tier; pass an Expansion string to run regime-neutral
+    when the Macro Engine owns regime policy. `fundamentals` is an assess_fundamentals() dict
+    (only consulted for DEEP_VALUE).
+
+    Returns dict: status, multiplier, signal, history (assess_valuation_history),
+    confidence_label, z_score, robust_z, percentile, skewness, fundamentals_status, reasons.
+    """
+    regime = _regime_from_mode(macro_mode)
+    hist = assess_valuation_history(series, report_freq)
+    clean = series.replace([np.inf, -np.inf], np.nan).dropna()
+    std = clean.std()
+    z = (current - clean.mean()) / std if len(clean) >= MIN_DAILY_OBSERVATIONS and std and std == std else np.nan
+    rz, _, _ = calculate_robust_z_score(series, current)
+    diag = calculate_distribution_diagnostics(series, current)
+    if len(clean) < MIN_DAILY_OBSERVATIONS:
+        rz = pct = skew = np.nan
+        z = np.nan
+    else:
+        pct, skew = diag["percentile"], diag["skewness"]
+
+    verdict = classify_valuation_consensus(z, rz, pct, z_threshold, hist["sufficient"])
+    signal, reasons = verdict["signal"], []
+    fund_status = (fundamentals or {}).get("status", "Not checked")
+
+    if signal == "INSUFFICIENT_VALUATION_HISTORY":
+        mult = INSUFFICIENT_MULT["core" if is_core else "tactical"]
+        status = _STATE_LABELS["INSUFFICIENT"]
+        reasons.append(f"{hist['n_obs']} observations, ~{hist['independent_obs']:.0f} independent periods: "
+                       "no valuation evidence, so no neutral reading is assumed")
+    elif signal == "CONFLICTING":
+        mult = _state_multiplier("NORMAL", is_core, regime, floors) * CONFLICT_FACTOR
+        status = _STATE_LABELS["CONFLICT"]
+        reasons.append(f"Cheap on {verdict['under_votes'] or 'premium band only'} but expensive on "
+                       f"{verdict['over_votes'] or 'premium band'}")
+    else:
+        mult = _state_multiplier(signal, is_core, regime, floors)
+        if signal == "DEEP_VALUE":
+            status = _STATE_LABELS["DEEP_VALUE"]
+            reasons.append("Undervalued on: " + ", ".join(verdict["under_votes"]))
+            if fund_status == "Deteriorating":
+                mult = min(mult, _state_multiplier("NORMAL", is_core, regime, floors))
+                status = _STATE_LABELS["VALUE_TRAP"]
+                reasons.append("Fundamentals: " + "; ".join((fundamentals or {}).get("warnings", [])))
+        elif signal == "PRESSURE":
+            status = ("🔵 Core Scarcity Premium" if pct >= PRESSURE_PERCENTILE else "🟠 Core High-Expectation Zone") \
+                if is_core else "🔴 Tactical Valuation Halt"
+            reasons.append("Overvalued on: " + ", ".join(verdict["over_votes"]))
+        elif signal == "PREMIUM":
+            status = _STATE_LABELS["PREMIUM_CORE" if is_core else "PREMIUM_TACT"]
+        else:
+            status = _STATE_LABELS["NORMAL"]
+            if verdict["under_votes"]:
+                reasons.append(f"Single discount indicator ({verdict['under_votes'][0]}) not confirmed")
+
+    if hist["confidence_label"] == "Low" and signal != "INSUFFICIENT_VALUATION_HISTORY":
+        mult *= LOW_CONFIDENCE_FACTOR
+        reasons.append("Low history confidence: multiplier scaled")
+    reasons.append(f"History basis: {hist['pit_basis']} (fixed {REPORTING_LAG_DAYS}-day reporting lag, not actual filing dates)")
+
+    return {"status": status, "multiplier": float(mult), "signal": signal, "history": hist,
+            "confidence_label": hist["confidence_label"], "z_score": z, "robust_z": rz,
+            "percentile": pct, "skewness": skew, "fundamentals_status": fund_status, "reasons": reasons}
 
 
 # ----------------------------------------------------------------------
