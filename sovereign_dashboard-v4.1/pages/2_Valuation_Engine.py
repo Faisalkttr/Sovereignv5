@@ -620,6 +620,32 @@ if ticker_input:
         # Allocation Ticket Output Framework Render
         # --------------------------------------------------------------
 
+        # --------------------------------------------------------------
+        # v5.0 consensus decision (the v4.2.1 ticket below is the reference)
+        # --------------------------------------------------------------
+        try:
+            _v5_probe = valuation_engine.valuation_decision(
+                ratio_series, current_ratio, is_core, z_threshold, macro_mode, floors_config, report_freq=report_freq)
+            _fund = valuation_engine.get_fundamental_cross_check(ticker_input) if _v5_probe["signal"] == "DEEP_VALUE" else None
+            v5 = valuation_engine.valuation_decision(
+                ratio_series, current_ratio, is_core, z_threshold, macro_mode, floors_config,
+                report_freq=report_freq, fundamentals=_fund)
+            st.markdown("### 🧭 v5.0 Consensus Decision")
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("v5 Signal", v5["signal"].replace("_", " ").title())
+            c2.metric("v5 Multiplier", f"{v5['multiplier']:.2f}x", help="v4.2.1 reference multiplier: "
+                      f"{allocation_multiplier:.2f}x")
+            c3.metric("History Confidence", v5["confidence_label"],
+                      help=f"{v5['history']['n_obs']} daily points, ~{v5['history']['independent_obs']:.0f} "
+                           "independent reporting periods")
+            c4.metric("Fundamental Cross-check", v5["fundamentals_status"])
+            st.caption(v5["status"] + " -- " + " | ".join(v5["reasons"]))
+            if v5["multiplier"] != allocation_multiplier:
+                st.info("v5 differs from the v4.2.1 reference below -- consensus voting, history confidence "
+                        "or the fundamental cross-check changed the outcome. The ticket below is unchanged v4.2.1 logic.")
+        except Exception as _e:
+            st.warning(f"v5 decision unavailable: {_e}")
+
         st.markdown("### 🎫 Model Posture Assessment Ticket")
 
         box_bg = "#1e293b"

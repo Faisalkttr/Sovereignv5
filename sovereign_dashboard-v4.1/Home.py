@@ -75,33 +75,50 @@ total_portfolio_value = st.sidebar.number_input(
          "to size suggested $ deployment.",
 )
 
-st.sidebar.header("🌐 Macro Overlay (manual)")
+st.sidebar.header("🌐 Macro Regime")
+MACRO_FULL_PACE_TARGET = 0.80   # Macro governed target treated as 1.0x deployment pace (Expansion/High policy row)
+regime_owner = st.sidebar.radio(
+    "Who applies the macro regime?",
+    options=["Macro Engine only (recommended)", "Legacy: valuation tiers x macro overlay"],
+    help="Recommended: the valuation engine runs regime-neutral and the Macro Engine multiplier is the "
+         "only macro throttle. Legacy applies the valuation engine's own Expansion/Transition/Crunch tiers "
+         "AND the macro overlay, which double-counts macro stress.",
+)
+macro_only = regime_owner.startswith("Macro Engine")
 _macro_reading = st.session_state.get("macro_reading")
 _use_macro_auto = False
+_auto = 1.0
 if _macro_reading and _macro_reading.get("allocation_target"):
-    _auto = min(max(_macro_reading["governed_target"] / _macro_reading["allocation_target"], 0.0), 2.0)
+    if macro_only:
+        _auto = min(max(_macro_reading["governed_target"] / MACRO_FULL_PACE_TARGET, 0.0), 1.0)
+        _auto_help = (f"Governed target / {MACRO_FULL_PACE_TARGET:.2f} (Expansion/High policy target), capped at 1.0. "
+                      "Includes every governor haircut. The 0.80 reference is a policy choice.")
+    else:
+        _auto = min(max(_macro_reading["governed_target"] / _macro_reading["allocation_target"], 0.0), 2.0)
+        _auto_help = "Legacy: governed target / policy target (only reflects governor haircuts)."
     _use_macro_auto = st.sidebar.checkbox(
         f"Use Macro Engine reading ({_auto:.2f}x)", value=True,
-        help="Macro page's governed target / its policy target, from this session. "
-             f"{_macro_reading.get('note', '')}",
+        help=f"{_auto_help} {_macro_reading.get('note', '')}",
     )
 macro_multiplier = st.sidebar.slider(
     "Macro regime multiplier", min_value=0.0, max_value=2.0,
     value=float(round(_auto / 0.05) * 0.05) if _use_macro_auto else 1.0, step=0.05,
     disabled=_use_macro_auto,
-    help="Read this off the Macro Engine page (governed_target / your normal target, roughly) "
-         "and enter it here. 1.0 = neutral / no macro adjustment. This scales every risk-asset "
-         "suggested deployment below; it is NOT re-derived from FRED inside this page.",
+    help="Scales every suggested deployment. Read it off the Macro Engine page, or enter it here. "
+         "1.0 = neutral / no macro adjustment.",
 )
 macro_mode_for_valuation = st.sidebar.selectbox(
-    "Macro liquidity regime (feeds the Valuation Engine's own floor logic)",
+    "Valuation regime tier (legacy mode only)",
     options=[
         "🟢 Expansion Mode (Unrestricted System Liquidity)",
         "🟡 Transition / K-Polarization (Contracting Liquidity)",
         "🔴 Forced System Crunch / Active Asset Stripping",
     ],
     index=1,
+    disabled=macro_only,
 )
+# What the valuation engine actually sees: regime-neutral when the Macro Engine owns regime policy.
+valuation_regime_mode = "🟢 Expansion Mode (Unrestricted System Liquidity)" if macro_only else macro_mode_for_valuation
 
 st.sidebar.header("📊 Valuation Engine Parameters")
 lookback_years = st.sidebar.slider("Historical Lookback (Years)", 3, 10, 5)
@@ -118,6 +135,10 @@ floors_cfg = {"crunch": core_crunch_floor, "transition": core_transition_floor, 
 # Shared scoring function -- both tabs call this so the scoring logic
 # lives in exactly one place, not duplicated per-tab.
 # ----------------------------------------------------------------------
+
+# Core eligibility gate policy (unvalidated): a structural-core name keeps valuation floors only if
+CORE_MIN_QUALITY_SCORE = 50
+CORE_OK_CONFIDENCE = ("High", "Moderate")
 
 # Success-only cache. st.cache_data would also cache a failed fetch (rate limit, timeout) for the
 # whole TTL, so one bad Yahoo response would stick a ticker at "N/A" for 30 minutes. Here a result
@@ -163,7 +184,7 @@ def _compute_engine_metrics(
     is_core: bool,
     lookback_years: int,
     z_threshold: float,
-    macro_mode_for_valuation: str,
+    valuation_regime_mode: str,
     floors_cfg: tuple,
 ) -> dict:
     """
@@ -188,6 +209,9 @@ def _compute_engine_metrics(
         "Expectations Status": "N/A",
         "Quality Status": "N/A",
         "Valuation Multiplier": np.nan,
+        "Valuation Confidence": "N/A",
+        "Valuation Signal": "N/A",
+        "Core Eligibility": "N/A",
         "Expectations Burden": np.nan,
         "Quality Score": np.nan,
         "Quality Confidence": "N/A",
@@ -196,29 +220,6 @@ def _compute_engine_metrics(
         "Deployment Multiplier": np.nan,
         "Notes": "",
     }
-
-    # --- Valuation Engine ---
-    try:
-        df_data, error, report_freq, fx_note = valuation_engine.get_hardened_valuation_data(ticker, lookback_years)
-        if error or df_data is None or df_data.empty:
-            row["Notes"] = f"Valuation Engine: {error or 'no data'}"
-        else:
-            current_ps = df_data["PS_Ratio"].iloc[-1]
-            mean_ps = df_data["PS_Ratio"].mean()
-            std_ps = df_data["PS_Ratio"].std()
-            z_score = (current_ps - mean_ps) / std_ps if std_ps and not np.isnan(std_ps) and std_ps != 0 else 0.0
-            robust_z, _, _ = valuation_engine.calculate_robust_z_score(df_data["PS_Ratio"], current_ps)
-            diags = valuation_engine.calculate_distribution_diagnostics(df_data["PS_Ratio"], current_ps)
-
-            status_stance, val_mult, explanation, _ = valuation_engine.sovereign_allocation_engine(
-                ticker=ticker, is_core=is_core, z_score=z_score, robust_z_score=robust_z,
-                z_threshold=z_threshold, percentile=diags["percentile"], skewness=diags["skewness"],
-                macro_mode=macro_mode_for_valuation, floors=dict(floors_cfg),
-            )
-            row["Valuation Status"] = status_stance
-            row["Valuation Multiplier"] = val_mult
-    except Exception as e:
-        row["Notes"] = f"Valuation Engine exception: {e}"
 
     # --- Expectations Engine ---
     try:
@@ -247,6 +248,47 @@ def _compute_engine_metrics(
                     f"Quality: {q_result.get('profile')} profile -- manual review"
     except Exception as e:
         row["Notes"] = (row["Notes"] + " | " if row["Notes"] else "") + f"Quality Engine exception: {e}"
+
+    # --- Core eligibility gate (structural core -> deployment-eligible core) ---
+    # Valuation core floors are an investment-policy privilege: a structural-core name keeps
+    # them only while its Quality read supports it. Otherwise valuation treats it as tactical.
+    q_score_now = row["Quality Score"]
+    if not is_core:
+        row["Core Eligibility"] = "Tactical"
+        core_for_valuation = False
+    elif (not np.isnan(q_score_now) and q_score_now >= CORE_MIN_QUALITY_SCORE
+          and row["Quality Confidence"] in CORE_OK_CONFIDENCE):
+        row["Core Eligibility"] = "Deployment-eligible core"
+        core_for_valuation = True
+    else:
+        row["Core Eligibility"] = "Structural core (not eligible: quality/data gate)"
+        core_for_valuation = False
+
+    # --- Valuation Engine (v5 consensus) ---
+    try:
+        df_data, error, report_freq, fx_note = valuation_engine.get_hardened_valuation_data(ticker, lookback_years)
+        if error or df_data is None or df_data.empty:
+            row["Notes"] = (row["Notes"] + " | " if row["Notes"] else "") + f"Valuation Engine: {error or 'no data'}"
+        else:
+            ps = df_data["PS_Ratio"]
+            current_ps = ps.iloc[-1]
+            probe = valuation_engine.valuation_decision(
+                ps, current_ps, core_for_valuation, z_threshold, valuation_regime_mode,
+                dict(floors_cfg), report_freq=report_freq)
+            fundamentals = None
+            if probe["signal"] == "DEEP_VALUE":   # extra Yahoo fetch only where it can change the outcome
+                fundamentals = valuation_engine.get_fundamental_cross_check(ticker)
+            dec = valuation_engine.valuation_decision(
+                ps, current_ps, core_for_valuation, z_threshold, valuation_regime_mode,
+                dict(floors_cfg), report_freq=report_freq, fundamentals=fundamentals)
+            row["Valuation Status"] = dec["status"]
+            row["Valuation Multiplier"] = dec["multiplier"]
+            row["Valuation Confidence"] = dec["confidence_label"]
+            row["Valuation Signal"] = dec["signal"]
+            if dec["signal"] == "INSUFFICIENT_VALUATION_HISTORY":
+                row["Notes"] = (row["Notes"] + " | " if row["Notes"] else "") + dec["reasons"][0]
+    except Exception as e:
+        row["Notes"] = (row["Notes"] + " | " if row["Notes"] else "") + f"Valuation Engine exception: {e}"
 
     # --- Blend into Conviction Score + deployment multiplier ---
     val_mult = row["Valuation Multiplier"]
@@ -304,7 +346,7 @@ def scan_ticker(ticker: str, is_core: bool) -> dict:
     """
     row = dict(_fetch_engine_metrics(
         ticker, is_core, lookback_years, z_threshold,
-        macro_mode_for_valuation, tuple(sorted(floors_cfg.items())),
+        valuation_regime_mode, tuple(sorted(floors_cfg.items())),
     ))
     effective_mult = row.pop("_effective_mult_premacro", None)
     if effective_mult is not None:
@@ -426,7 +468,7 @@ with tab_grid:
         results_df = pd.DataFrame(results).sort_values("Conviction Score", ascending=False, na_position="last")
         col_order = ["Ticker", "Section", "Layer", "Structural Weight", "Core", "Valuation Status",
                      "Expectations Status", "Quality Status", "Valuation Multiplier", "Expectations Burden",
-                     "Quality Score", "Quality Confidence", "Conviction Score", "Suggested $ Deployment", "Notes"]
+                     "Quality Score", "Quality Confidence", "Valuation Confidence", "Core Eligibility", "Conviction Score", "Suggested $ Deployment", "Notes"]
         results_df = results_df[col_order]
 
         st.session_state["last_grid_scan_tickers"] = results_df["Ticker"].tolist()
@@ -539,7 +581,7 @@ with tab_adhoc:
 
         results_df = pd.DataFrame(results).sort_values("Conviction Score", ascending=False, na_position="last")
         col_order = ["Ticker", "Core", "Valuation Status", "Expectations Status", "Quality Status",
-                     "Valuation Multiplier", "Expectations Burden", "Quality Score", "Quality Confidence", "Conviction Score",
+                     "Valuation Multiplier", "Expectations Burden", "Quality Score", "Quality Confidence", "Valuation Confidence", "Core Eligibility", "Conviction Score",
                      "Hypothetical Weight", "Suggested $ Deployment", "Notes"]
         results_df = results_df[col_order]
 
