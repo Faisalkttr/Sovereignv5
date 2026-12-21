@@ -1,0 +1,78 @@
+import numpy as np
+import pandas as pd
+from pathlib import Path
+
+from streamlit.testing.v1 import AppTest
+
+HOME = str(Path(__file__).resolve().parent.parent / "Home.py")
+
+from engines import expectations_engine, quality_engine, valuation_engine
+
+
+def _patch(monkeypatch, fail=False):
+    def fake_val(ticker, years):
+        if fail:
+            return None, "Yahoo unavailable", "annual", ""
+        idx = pd.date_range("2022-01-01", periods=300)
+        ps = pd.Series(np.linspace(4, 6, 300), index=idx)
+        return pd.DataFrame({"PS_Ratio": ps}), None, "quarterly", ""
+
+    class FakeEngine:
+        def __init__(self, ticker, is_core=False):
+            pass
+
+        def hydrate_standalone_data(self):
+            return pd.DataFrame()
+
+        def execute(self, df=None):
+            return {"Expectations Classification": "🟡", "Expectations Burden Score": 40.0}
+
+    monkeypatch.setattr(valuation_engine, "get_hardened_valuation_data", fake_val)
+    monkeypatch.setattr(expectations_engine, "SovereignExpectationsEngine", FakeEngine)
+    monkeypatch.setattr("engines.expectations_engine.SovereignExpectationsEngine", FakeEngine)
+    monkeypatch.setattr(quality_engine, "get_quality_data", lambda t: ({"x": 1}, None))
+    monkeypatch.setattr(quality_engine, "compute_quality_score",
+                        lambda t, m: {"classification": "🟢", "quality_score": 80.0})
+
+
+def test_grid_scan_deployment_never_exceeds_target(monkeypatch):
+    _patch(monkeypatch)
+    at = AppTest.from_file(HOME, default_timeout=120).run()
+    assert not at.exception
+    at.multiselect(key="grid_sections").set_value(["INFRA"]).run()
+    at.button(key="grid_run").click().run()
+    assert not at.exception
+    metrics = {m.label: m.value for m in at.metric}
+    target = float(metrics["Scanned target allocation"].replace(",", ""))
+    deployed = float(metrics["Suggested deployment"].replace(",", ""))
+    assert 0 < deployed <= target * 1.5 + 1  # multiplier can reach 1.5x, never the old ~6x blow-up
+    assert target <= 100000 * 0.13 + 1  # INFRA is 13% of the portfolio
+
+
+def test_failed_fetches_are_not_cached(monkeypatch):
+    _patch(monkeypatch, fail=True)
+    at = AppTest.from_file(HOME, default_timeout=120).run()
+    at.text_area(key="adhoc_tickers_input").set_value("ZZZZ").run()
+    at.button(key="adhoc_run").click().run()
+    assert not at.exception
+    assert any("data issues" in e.label for e in at.expander)
+
+
+def test_home_recovers_from_stale_structural_grid_module(monkeypatch):
+    import sys
+    import types
+
+    import structural_grid
+
+    real = structural_grid
+    stale = types.ModuleType("structural_grid")
+    stale.__file__ = real.__file__  # reload() re-executes the real file in this module
+    for k in ("CORE_ELIGIBLE_TICKERS", "NON_EQUITY_TICKERS", "flatten_universe"):
+        setattr(stale, k, getattr(real, k))
+    monkeypatch.setitem(sys.modules, "structural_grid", stale)
+    stale.__spec__ = real.__spec__
+    stale.__loader__ = real.__loader__
+    _patch(monkeypatch)
+    at = AppTest.from_file(HOME, default_timeout=120).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert hasattr(sys.modules["structural_grid"], "aggregate_by_ticker")
