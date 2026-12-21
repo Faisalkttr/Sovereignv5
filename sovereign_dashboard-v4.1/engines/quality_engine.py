@@ -1,33 +1,35 @@
 """
-Sovereign Quality Engine
-========================
-Answers a question the other three engines don't: is this a GOOD
-business, independent of what it costs (Valuation Engine) or how much
-growth is priced in (Expectations Engine) or whether now is a good time
-to deploy capital at all (Macro Engine)?
+Sovereign Quality Engine v2.0
+=============================
+Answers: how strong and durable is this company's REPORTED FINANCIAL
+QUALITY, independent of price (Valuation), priced-in growth (Expectations)
+and timing (Macro)? It is a financial-quality classification, not a view on
+moat, management or business-model durability.
 
-A cheap, unpriced-for-perfection stock in a genuine macro window is still
-a bad buy if the underlying business is a leveraged, dilutive, thin-margin
-operator. This engine scores the business itself.
+STRUCTURE
+  Financial Strength  (latest year): ROIC, FCF margin, net debt/EBITDA
+  Financial Durability (multi-year): median ROIC, median FCF margin, share of
+                        years with positive FCF, median gross margin and its
+                        stability, leverage trend
+  Shareholder Discipline: annualised share-count change over the longest
+                        window available (~3-5y)
+  Evidence Confidence:  share of the policy weight that was resolvable.
+                        Reported separately -- a score built from 2 of 10
+                        sub-scores is NOT the same as a score built from 10.
 
-METRICS (five, TTM/latest-annual where TTM isn't available)
-  1. ROIC              -- NOPAT / Invested Capital. Core capital-efficiency metric.
-  2. Gross Margin       -- Gross Profit / Revenue. Pricing power / cost structure.
-  3. FCF Margin          -- Free Cash Flow / Revenue. Cash conversion, not just accounting profit.
-  4. Net Debt / EBITDA  -- Leverage. Lower (or net-cash / negative) is better.
-  5. Share Dilution      -- YoY change in diluted shares outstanding. Lower is better;
-                            negative (buybacks) is best.
+Business-model PROFILES (standard, financial, reit, utility, semiconductor,
+royalty) re-weight or replace sub-scores; where the needed data (CET1, AFFO,
+occupancy, reserves) is not in Yahoo statements the result is flagged
+`manual_review` rather than scored.
 
-Each metric is scored 0-100 against an explicit, editable threshold table
-(QUALITY_THRESHOLDS below -- these are a stated policy, not a discovered
-truth, same philosophy as the Macro Engine's ALLOCATION_POLICY). The five
-scores are then weighted into one Quality Score (0-100) and classified.
+Negative EBITDA is distinguished from unavailable EBITDA: leveraged with
+non-positive EBITDA scores 0; net-cash with non-positive EBITDA gets a
+modest score; unavailable EBITDA is simply excluded.
 
-DESIGN NOTE: this deliberately does NOT try to be sector-aware (e.g. a
-royalty company like FNV or a bank don't fit a generic ROIC/margin
-template well). That's flagged explicitly in the output rather than
-silently producing a misleading number -- see `sector_caveat` in
-`compute_quality_score`'s return dict.
+LIMITS: free Yahoo annual statements typically cover ~4 fiscal years, so
+"multi-year" means 3-4 years, not a full cycle. Every threshold, weight,
+confidence cut-off and cap is a stated, editable policy that has NOT been
+backtested.
 """
 
 import re
@@ -37,33 +39,72 @@ import pandas as pd
 import streamlit as st
 import yfinance as yf
 
-MODEL_VERSION = "v1.1"
+MODEL_VERSION = "v2.0"
 
 QUALITY_STATUS_LEGEND = {
-    "🟢 Fortress Quality": "High capital efficiency, strong margins, low leverage, minimal dilution.",
-    "✅ Strong Quality": "Solidly above-average business quality across most metrics.",
+    "🟢 Fortress Quality": "High capital efficiency, strong margins, low leverage, minimal dilution -- and it has held up across years.",
+    "✅ Strong Quality": "Solidly above-average financial quality across most metrics.",
     "🟡 Adequate Quality": "Middling quality -- no major red flags, no standout strengths either.",
     "🟠 Weak Quality": "Multiple metrics below healthy thresholds -- treat conviction cautiously.",
     "🔴 Fragile Quality": "Weak capital efficiency and/or high leverage and/or heavy dilution.",
-    "⚪ Insufficient Data": "Not enough clean financial statement data to score reliably.",
+    "⚪ Insufficient Data": "Not enough clean statement data (or too little of the scoring weight resolvable) to classify reliably.",
 }
 
-# Sectors/business models where a generic ROIC + margin template is a poor
-# fit and the Quality Score should be read with extra skepticism (royalty
-# streamers, banks/financials, REITs -- their balance sheets and margin
-# structures don't compare to an industrial or tech operating company).
-SECTOR_CAVEAT_TICKERS = {
-    "FNV": "Royalty/streaming model -- ROIC and margin templates built for operating "
-           "companies don't map cleanly onto a royalty book. Read this score as informational only.",
-    "WPM": "Royalty/streaming model -- same caveat as FNV.",
-    "TPL": "Land/royalty model -- unusually high margins are structural, not a quality signal "
-           "in the normal operating-company sense.",
+# v2.0 labels are FINANCIAL-quality classifications. They describe reported
+# statement strength, not moat, management or business-model durability.
+
+# ---------------------------------------------------------------------
+# BUSINESS-MODEL PROFILES
+# A generic ROIC/margin template misreads banks, REITs, utilities and
+# royalty names. Each profile re-weights / replaces sub-scores. Profiles use
+# only data Yahoo statements actually provide; metrics that need regulatory
+# or property-level data (CET1, NPLs, AFFO, occupancy, reserves) cannot be
+# scored, so those profiles set manual_review=True instead of pretending.
+# ---------------------------------------------------------------------
+PROFILE_TICKER_OVERRIDES = {"FNV": "royalty", "WPM": "royalty", "TPL": "royalty"}
+
+# (sector-or-industry substring, profile) -- first match wins, lower-cased.
+PROFILE_KEYWORDS = [
+    ("reit", "reit"), ("real estate", "reit"),
+    ("banks", "financial"), ("insurance", "financial"), ("credit services", "financial"),
+    ("capital markets", "financial"), ("mortgage finance", "financial"), ("financial", "financial"),
+    ("utilities", "utility"),
+    ("semiconductor", "semiconductor"),
+]
+
+PROFILE_NOTES = {
+    "standard": None,
+    "financial": "Bank/financial profile: leverage, gross margin and invested-capital ROIC are not meaningful "
+                 "for balance-sheet businesses, so ROE/ROA/equity-to-assets are scored instead. CET1, "
+                 "credit losses, deposit mix and reserves are NOT available from Yahoo -- manual review required.",
+    "reit": "REIT profile: ROIC and gross margin are replaced by operating-cash-flow margin and a "
+            "REIT-appropriate leverage scale. AFFO, occupancy, lease maturity and debt maturity are NOT "
+            "available from Yahoo -- manual review required.",
+    "utility": "Utility profile: leverage and ROIC thresholds are relaxed for regulated, capital-intensive "
+               "balance sheets. Regulatory-jurisdiction and rate-case risk are not scored.",
+    "semiconductor": "Semiconductor profile: cyclical -- multi-year durability (median margins/ROIC, "
+                     "stability) is weighted above the latest year.",
+    "royalty": "Royalty/streaming profile: ROIC and margin templates built for operating companies are "
+               "dropped; cash conversion, balance-sheet strength and dilution are scored. Reserve "
+               "life, asset concentration and commodity exposure are NOT scored -- manual review required.",
 }
+
+# v1 name kept for compatibility: ticker-specific caveats (now mapped to the royalty profile note).
+SECTOR_CAVEAT_TICKERS = {
+    "FNV": PROFILE_NOTES["royalty"], "WPM": PROFILE_NOTES["royalty"],
+    "TPL": "Land/royalty model -- unusually high margins are structural, not a quality signal in the "
+           "normal operating-company sense. " + PROFILE_NOTES["royalty"],
+}
+
+PROFILE_MANUAL_REVIEW = {"financial", "reit", "royalty"}
 
 # ---------------------------------------------------------------------
 # EXPLICIT, EDITABLE THRESHOLD POLICY
-# Each entry: list of (lower_bound_inclusive, score) pairs, evaluated
-# top-down; first match wins. `higher_is_better` controls sort direction.
+# Each entry: list of (bound, score) pairs, evaluated top-down; first
+# match wins. For higher_is_better the bound is a lower bound (value >=
+# bound); otherwise an upper bound (value <= bound).
+# ALL numbers here are stated policy, not discovered truth, and have NOT
+# been backtested.
 # ---------------------------------------------------------------------
 QUALITY_THRESHOLDS = {
     "roic": {
@@ -80,32 +121,126 @@ QUALITY_THRESHOLDS = {
     },
     "net_debt_to_ebitda": {
         "higher_is_better": False,
-        # NOTE: the top tier's upper bound must be a real finite cutoff (0.0,
-        # i.e. net-cash-or-debt-free), not -np.inf. score_metric checks
-        # `value <= upper_bound`; nothing is ever <= -infinity, so -np.inf
-        # here would make the "best" tier mathematically unreachable and
-        # silently cap every net-cash company at the second-best score (80)
-        # instead of the 100 the docstring says they deserve.
+        # The top tier's upper bound must be a finite cutoff (0.0 = net cash),
+        # not -inf: score_metric checks `value <= upper_bound`.
         "bands": [(0.0, 100), (1.0, 80), (2.0, 60), (3.5, 40), (5.0, 20), (np.inf, 0)],
     },
     "dilution_rate": {
         "higher_is_better": False,
-        # Same fix as net_debt_to_ebitda above: 0.0 (flat share count / net
-        # buybacks) is the real cutoff for the top tier, not -np.inf.
         "bands": [(0.0, 100), (0.01, 80), (0.03, 60), (0.06, 40), (0.10, 20), (np.inf, 0)],
+    },
+    # ---- durability / stability metrics (v2.0) ----
+    "fcf_positive_share": {   # share of available years with positive FCF
+        "higher_is_better": True,
+        "bands": [(1.0, 100), (0.80, 80), (0.60, 60), (0.40, 30), (-np.inf, 0)],
+    },
+    "gross_margin_stdev": {   # std-dev of annual gross margin (lower = more stable)
+        "higher_is_better": False,
+        "bands": [(0.02, 100), (0.04, 80), (0.07, 60), (0.12, 40), (0.20, 20), (np.inf, 0)],
+    },
+    "leverage_trend": {       # latest minus oldest ND/EBITDA (negative = deleveraging)
+        "higher_is_better": False,
+        "bands": [(-1.0, 100), (-0.25, 80), (0.25, 60), (1.0, 40), (2.0, 20), (np.inf, 0)],
+    },
+    # ---- financial-profile metrics ----
+    "roe": {"higher_is_better": True,
+            "bands": [(0.15, 100), (0.12, 80), (0.09, 60), (0.05, 40), (0.00, 20), (-np.inf, 0)]},
+    "roa": {"higher_is_better": True,
+            "bands": [(0.012, 100), (0.009, 80), (0.006, 60), (0.003, 40), (0.00, 20), (-np.inf, 0)]},
+    "equity_ratio": {"higher_is_better": True,
+                     "bands": [(0.10, 100), (0.08, 80), (0.06, 60), (0.04, 40), (0.02, 20), (-np.inf, 0)]},
+    # ---- REIT / royalty cash conversion ----
+    "ocf_margin": {"higher_is_better": True,
+                   "bands": [(0.45, 100), (0.35, 80), (0.25, 60), (0.15, 40), (0.05, 20), (-np.inf, 0)]},
+}
+
+# Profile-specific replacement scales (same shape as above).
+PROFILE_THRESHOLD_OVERRIDES = {
+    "reit": {"net_debt_to_ebitda": {"higher_is_better": False,
+                                    "bands": [(4.5, 100), (5.5, 80), (6.5, 60), (7.5, 40), (9.0, 20), (np.inf, 0)]},
+             "leverage_trend": {"higher_is_better": False,
+                                "bands": [(-1.0, 100), (-0.25, 80), (0.5, 60), (1.5, 40), (3.0, 20), (np.inf, 0)]}},
+    "utility": {"net_debt_to_ebitda": {"higher_is_better": False,
+                                       "bands": [(3.0, 100), (4.0, 80), (5.0, 60), (6.0, 40), (7.0, 20), (np.inf, 0)]},
+                "roic": {"higher_is_better": True,
+                         "bands": [(0.08, 100), (0.065, 80), (0.05, 60), (0.035, 40), (0.00, 20), (-np.inf, 0)]},
+                "gross_margin": {"higher_is_better": True,
+                                 "bands": [(0.40, 100), (0.30, 80), (0.20, 60), (0.10, 40), (0.00, 20), (-np.inf, 0)]}},
+}
+
+# Sub-score -> (raw metric key, threshold key, pillar, default weight).
+# Pillars: strength = latest-year financial strength, durability = how it
+# has held across years, discipline = shareholder dilution.
+# Weights across all sub-scores sum to 1.0.
+SUBSCORES = {
+    "roic":               ("roic",               "roic",               "strength",   0.15),
+    "fcf_margin":         ("fcf_margin",         "fcf_margin",         "strength",   0.15),
+    "net_debt_to_ebitda": ("net_debt_to_ebitda", "net_debt_to_ebitda", "strength",   0.15),
+    "roic_median":        ("roic_median",        "roic",               "durability", 0.10),
+    "fcf_margin_median":  ("fcf_margin_median",  "fcf_margin",         "durability", 0.08),
+    "fcf_positive_share": ("fcf_positive_share", "fcf_positive_share", "durability", 0.08),
+    "gross_margin_median": ("gross_margin_median", "gross_margin",     "durability", 0.06),
+    "gross_margin_stability": ("gross_margin_stdev", "gross_margin_stdev", "durability", 0.04),
+    "leverage_trend":     ("leverage_trend",     "leverage_trend",     "durability", 0.04),
+    "dilution_rate":      ("dilution_multi_year", "dilution_rate",     "discipline", 0.15),
+}
+# gross_margin (latest) is folded into the durability median; kept as a
+# reported v1 key (below) for backward compatibility.
+QUALITY_WEIGHTS = {k: v[3] for k, v in SUBSCORES.items()}
+
+# Per-profile sub-score weights. A weight of 0 / omitted-from-dict means
+# "not meaningful for this business model" and is EXCLUDED (not scored 0).
+# Entries not present in SUBSCORES are profile-only sub-scores.
+PROFILE_SUBSCORES = {
+    "financial": {
+        "roe":          ("roe", "roe", "strength", 0.25),
+        "roa":          ("roa", "roa", "strength", 0.20),
+        "equity_ratio": ("equity_ratio", "equity_ratio", "strength", 0.10),
+        "roe_median":   ("roe_median", "roe", "durability", 0.20),
+        "dilution_rate": ("dilution_multi_year", "dilution_rate", "discipline", 0.25),
+    },
+    "reit": {
+        "ocf_margin":        ("ocf_margin", "ocf_margin", "strength", 0.25),
+        "net_debt_to_ebitda": ("net_debt_to_ebitda", "net_debt_to_ebitda", "strength", 0.25),
+        "ocf_margin_median": ("ocf_margin_median", "ocf_margin", "durability", 0.15),
+        "leverage_trend":    ("leverage_trend", "leverage_trend", "durability", 0.10),
+        "dilution_rate":     ("dilution_multi_year", "dilution_rate", "discipline", 0.25),
+    },
+    "royalty": {
+        "ocf_margin":        ("ocf_margin", "ocf_margin", "strength", 0.20),
+        "fcf_margin":        ("fcf_margin", "fcf_margin", "strength", 0.15),
+        "net_debt_to_ebitda": ("net_debt_to_ebitda", "net_debt_to_ebitda", "strength", 0.15),
+        "fcf_margin_median": ("fcf_margin_median", "fcf_margin", "durability", 0.10),
+        "fcf_positive_share": ("fcf_positive_share", "fcf_positive_share", "durability", 0.15),
+        "dilution_rate":     ("dilution_multi_year", "dilution_rate", "discipline", 0.25),
     },
 }
 
-QUALITY_WEIGHTS = {
-    "roic": 0.30,
-    "gross_margin": 0.15,
-    "fcf_margin": 0.20,
-    "net_debt_to_ebitda": 0.20,
-    "dilution_rate": 0.15,
+# Weight multipliers applied to a base profile (renormalised afterwards).
+PROFILE_PILLAR_MULTIPLIER = {
+    "semiconductor": {"durability": 1.4},   # cyclical: judge through the cycle
 }
 
+# Pillar roll-up for the headline subscores (informational; the score is the
+# weight-renormalised sum of sub-scores).
+PILLARS = ("strength", "durability", "discipline")
 
-def score_metric(value, metric_name):
+# ---------------------------------------------------------------------
+# DATA CONFIDENCE (share of policy weight that was actually resolvable)
+# Proposed cut-offs, not validated.
+# ---------------------------------------------------------------------
+CONFIDENCE_BANDS = [(0.90, "High"), (0.75, "Moderate"), (0.50, "Low"), (-np.inf, "Insufficient")]
+
+# ---------------------------------------------------------------------
+# DEPLOYMENT CAPS (multiplier ceilings consumed by Home.py). The most
+# restrictive applicable cap wins. Proposed policy, not backtested.
+# ---------------------------------------------------------------------
+CAP_SCORE_FRAGILE = (35, 0.50)     # score < 35
+CAP_SCORE_WEAK = (50, 0.75)        # 35 <= score < 50
+CAP_CONFIDENCE = {"Low": 0.50, "Insufficient": 0.0}   # 0.0 = no new capital pending manual review
+
+
+def score_metric(value, metric_name, spec=None):
     """
     Maps a raw metric value to a 0-100 score using QUALITY_THRESHOLDS.
     Returns np.nan if value is None/NaN (metric unavailable -- excluded
@@ -114,7 +249,7 @@ def score_metric(value, metric_name):
     if value is None or (isinstance(value, float) and (np.isnan(value) or not np.isfinite(value))):
         return np.nan
 
-    spec = QUALITY_THRESHOLDS[metric_name]
+    spec = spec or QUALITY_THRESHOLDS[metric_name]
     bands = spec["bands"]
 
     if spec["higher_is_better"]:
@@ -336,6 +471,125 @@ def get_dilution(stock, income, balance):
     return np.nan, np.nan, np.nan, "unavailable"
 
 
+# ---------------------------------------------------------------------
+# MULTI-YEAR EXTRACTION (v2.0)
+# ---------------------------------------------------------------------
+def _yr_series(df, candidates):
+    """Row as a float Series indexed by fiscal YEAR (int), newest first; empty if absent."""
+    if df is None or df.empty:
+        return pd.Series(dtype=float)
+    label = _first_present(df, candidates)
+    if label is None:
+        return pd.Series(dtype=float)
+    row = pd.to_numeric(df.loc[label], errors="coerce")
+    try:
+        row.index = pd.to_datetime(row.index).year
+    except Exception:
+        return pd.Series(dtype=float)
+    row = row[~row.index.duplicated(keep="first")]
+    return row.sort_index(ascending=False)
+
+
+def _clean(series):
+    return series.replace([np.inf, -np.inf], np.nan).dropna()
+
+
+def _median(series):
+    c = _clean(series)
+    return float(c.median()) if len(c) >= 2 else np.nan
+
+
+def _multi_year_dilution(df_list, candidates):
+    """Annualised share change from the oldest to newest positive point (needs >=3 points spanning >=2y)."""
+    for df in df_list:
+        ser = _clean(_yr_series(df, candidates))
+        ser = ser[ser > 0]
+        if len(ser) >= 3:
+            span = ser.index.max() - ser.index.min()
+            if span >= 2:
+                return float((ser.iloc[0] / ser.iloc[-1]) ** (1.0 / span) - 1.0), int(len(ser))
+    return np.nan, 0
+
+
+def _multi_year_metrics(income, balance, cashflow):
+    """Per-year ROIC, margins, FCF, leverage, ROE and summary statistics. All values are floats or NaN."""
+    rev_label = _find_revenue_row(income)
+    rev = _yr_series(income, [rev_label]) if rev_label else pd.Series(dtype=float)
+    gp = _yr_series(income, ["Gross Profit", "GrossProfit"])
+    if gp.empty and not rev.empty:
+        cogs = _yr_series(income, ["Cost Of Revenue", "CostOfRevenue"])
+        gp = rev - cogs
+    ebit = _yr_series(income, ["EBIT", "Operating Income", "OperatingIncome",
+                               "Total Operating Profit/Loss", "Total Operating Profit Loss"])
+    tax = _yr_series(income, ["Tax Provision", "TaxProvision"])
+    pretax = _yr_series(income, ["Pretax Income", "PretaxIncome"])
+    ni = _yr_series(income, ["Net Income Common Stockholders", "Net Income", "NetIncome"])
+    debt = _yr_series(balance, ["Total Debt", "TotalDebt"])
+    equity = _yr_series(balance, ["Stockholders Equity", "Total Stockholder Equity", "Common Stock Equity"])
+    cash = _yr_series(balance, ["Cash And Cash Equivalents", "CashAndCashEquivalents",
+                                "Cash Cash Equivalents And Short Term Investments"])
+    assets = _yr_series(balance, ["Total Assets", "TotalAssets"])
+    ocf = _yr_series(cashflow, ["Operating Cash Flow", "OperatingCashFlow",
+                                "Total Cash From Operating Activities"])
+    capex = _yr_series(cashflow, ["Capital Expenditure", "CapitalExpenditure"])
+    da = _yr_series(cashflow, ["Depreciation And Amortization", "DepreciationAndAmortization", "Depreciation"])
+
+    rate = (tax / pretax).where(pretax != 0).clip(0.0, 0.40).fillna(0.21) if not tax.empty and not pretax.empty \
+        else pd.Series(0.21, index=ebit.index)
+    nopat = ebit * (1 - rate.reindex(ebit.index).fillna(0.21))
+    ic = (debt.reindex(equity.index.union(debt.index)).fillna(0) + equity.reindex(equity.index.union(debt.index)).fillna(0)
+          - cash.reindex(equity.index.union(debt.index)).fillna(0))
+    ic = ic[(debt.reindex(ic.index).notna()) | (equity.reindex(ic.index).notna())]
+    roic = (nopat / ic.where(ic > 0)) if not nopat.empty and not ic.empty else pd.Series(dtype=float)
+    gm = (gp / rev.where(rev != 0)) if not gp.empty and not rev.empty else pd.Series(dtype=float)
+    fcf = (ocf - capex.abs()) if not ocf.empty and not capex.empty else pd.Series(dtype=float)
+    fcf_m = fcf / rev.where(rev != 0) if not fcf.empty and not rev.empty else pd.Series(dtype=float)
+    ocf_m = ocf / rev.where(rev != 0) if not ocf.empty and not rev.empty else pd.Series(dtype=float)
+    ebitda = (ebit + da.reindex(ebit.index)).where(da.reindex(ebit.index).notna(), ebit) if not ebit.empty \
+        else pd.Series(dtype=float)
+    nd = (debt - cash) if not debt.empty and not cash.empty else pd.Series(dtype=float)
+    lev = (nd / ebitda.where(ebitda > 0)) if not nd.empty and not ebitda.empty else pd.Series(dtype=float)
+    roe = (ni / equity.where(equity > 0)) if not ni.empty and not equity.empty else pd.Series(dtype=float)
+    roa = (ni / assets.where(assets > 0)) if not ni.empty and not assets.empty else pd.Series(dtype=float)
+    eq_ratio = (equity / assets.where(assets > 0)) if not equity.empty and not assets.empty else pd.Series(dtype=float)
+
+    def latest(series):
+        c = _clean(series)
+        return float(c.iloc[0]) if len(c) else np.nan
+
+    fcf_clean = _clean(fcf)
+    lev_clean = _clean(lev)
+    gm_clean = _clean(gm)
+    out = {
+        "roic_median": _median(roic),
+        "fcf_margin_median": _median(fcf_m),
+        "fcf_positive_share": float((fcf_clean > 0).mean()) if len(fcf_clean) >= 3 else np.nan,
+        "gross_margin_median": _median(gm),
+        "gross_margin_stdev": float(gm_clean.std(ddof=0)) if len(gm_clean) >= 3 else np.nan,
+        "leverage_trend": float(lev_clean.iloc[0] - lev_clean.iloc[-1]) if len(lev_clean) >= 3 else np.nan,
+        "roe": latest(roe), "roe_median": _median(roe), "roa": latest(roa), "equity_ratio": latest(eq_ratio),
+        "ocf_margin": latest(ocf_m), "ocf_margin_median": _median(ocf_m),
+        "years_used": int(max(len(_clean(roic)), len(_clean(fcf_m)), len(gm_clean), 0)),
+        "_series": {name: {int(y): float(v) for y, v in _clean(ser).items()}
+                    for name, ser in (("roic", roic), ("fcf_margin", fcf_m), ("gross_margin", gm),
+                                      ("net_debt_to_ebitda", lev), ("roe", roe))},
+    }
+    return out
+
+
+def resolve_profile(ticker, sector="", industry=""):
+    """Business-model profile from a ticker override, else Yahoo sector/industry keywords."""
+    t = (ticker or "").upper()
+    if t in PROFILE_TICKER_OVERRIDES:
+        return PROFILE_TICKER_OVERRIDES[t]
+    text = f"{industry or ''} {sector or ''}".lower()
+    for key, prof in PROFILE_KEYWORDS:
+        if key in text:
+            return prof
+    return "standard"
+
+
+
 class _QualityFetchError(Exception):
     """Carries a failed fetch out of the cached function so st.cache_data does NOT store it."""
 
@@ -478,12 +732,35 @@ def _build_quality_data(ticker: str):
                     for lbl in df.index if "share" in str(lbl).lower()]
             share_rows_seen = "; ".join(seen) or "no share-count rows returned by Yahoo"
 
+        multi = _multi_year_metrics(income, balance, cashflow)
+        dil_multi, dil_points = _multi_year_dilution(
+            (income, balance), _SHARE_ROWS_INCOME if not income.empty else _SHARE_ROWS_BALANCE)
+        if np.isnan(dil_multi):
+            dil_multi, dil_points = _multi_year_dilution((balance,), _SHARE_ROWS_BALANCE)
+        try:
+            info = stock.info or {}
+        except Exception:
+            info = {}
+        sector, industry = info.get("sector", "") or "", info.get("industry", "") or ""
+
+        # EBITDA state: negative EBITDA is information, unavailable EBITDA is not.
+        if np.isnan(ebitda):
+            ebitda_state = "unavailable"
+        elif ebitda > 0:
+            ebitda_state = "positive"
+        else:
+            ebitda_state = "non_positive"
+
         metrics = {
             "roic": roic,
             "gross_margin": gross_margin,
             "fcf_margin": fcf_margin,
             "net_debt_to_ebitda": net_debt_to_ebitda,
             "dilution_rate": dilution_rate,
+            "dilution_multi_year": dil_multi,
+            **{k: v for k, v in multi.items() if not k.startswith("_")},
+            "_series": multi["_series"], "_dilution_points": dil_points,
+            "_ebitda_state": ebitda_state, "_sector": sector, "_industry": industry,
             # raw components, kept for the standalone page's transparency panel
             "_revenue": revenue, "_gross_profit": gross_profit, "_ebit": ebit,
             "_nopat": nopat, "_invested_capital": invested_capital, "_fcf": fcf,
@@ -492,7 +769,7 @@ def _build_quality_data(ticker: str):
             "_effective_tax_rate": effective_tax_rate,
         }
 
-        if all(np.isnan(v) for k, v in metrics.items() if not k.startswith("_") and not isinstance(v, str)):
+        if all(np.isnan(metrics[k]) for k in ("roic", "gross_margin", "fcf_margin", "net_debt_to_ebitda", "dilution_rate")):
             return None, (
                 "All five quality metrics were unresolvable from available statement rows. "
                 f"income labels={[str(x) for x in income.index[:12]]}, "
@@ -507,37 +784,127 @@ def _build_quality_data(ticker: str):
         return None, f"Fatal quality data pipeline error: {e}"
 
 
-def compute_quality_score(ticker: str, metrics: dict):
-    """
-    Scores each available metric 0-100, blends with QUALITY_WEIGHTS
-    (re-normalized over whichever metrics are actually available), and
-    classifies the result.
+def _profile_table(profile):
+    """Sub-score table (name -> (raw key, threshold key, pillar, weight)) after profile adjustments."""
+    table = dict(PROFILE_SUBSCORES.get(profile) or SUBSCORES)
+    mult = PROFILE_PILLAR_MULTIPLIER.get(profile, {})
+    return {k: (r, t, p, w * mult.get(p, 1.0)) for k, (r, t, p, w) in table.items()}
 
-    Returns dict: {quality_score, classification, component_scores,
-                   available_weight, sector_caveat}
+
+def _score_leverage(metrics, spec):
     """
+    Leverage score distinguishing the three EBITDA situations.
+      positive EBITDA        -> banded score of net debt / EBITDA
+      non-positive EBITDA    -> net debt > 0: 0 (indebted and not earning it);
+                                net cash/zero debt: 40 (not leveraged, but not earning either)
+      unavailable            -> NaN (excluded and reflected in data confidence)
+    The 40 for net-cash/non-positive-EBITDA is an arbitrary policy choice.
+    """
+    state = metrics.get("_ebitda_state")
+    if state == "non_positive":
+        nd = metrics.get("_net_debt")
+        if nd is None or (isinstance(nd, float) and np.isnan(nd)):
+            return np.nan
+        return 0.0 if nd > 0 else 40.0
+    if state == "unavailable":
+        return np.nan
+    return score_metric(metrics.get("net_debt_to_ebitda"), "net_debt_to_ebitda", spec)
+
+
+def _confidence_label(weight):
+    for floor, label in CONFIDENCE_BANDS:
+        if weight >= floor:
+            return label
+    return "Insufficient"
+
+
+def compute_deployment_cap(score, confidence_label):
+    """Most restrictive of the score cap and the confidence cap. -> (cap | nan, [reasons])."""
+    caps, reasons = [], []
+    if score is not None and not (isinstance(score, float) and np.isnan(score)):
+        if score < CAP_SCORE_FRAGILE[0]:
+            caps.append(CAP_SCORE_FRAGILE[1]); reasons.append(f"Quality score {score:.0f} < {CAP_SCORE_FRAGILE[0]}")
+        elif score < CAP_SCORE_WEAK[0]:
+            caps.append(CAP_SCORE_WEAK[1]); reasons.append(f"Quality score {score:.0f} < {CAP_SCORE_WEAK[0]}")
+    if confidence_label in CAP_CONFIDENCE:
+        caps.append(CAP_CONFIDENCE[confidence_label])
+        reasons.append(f"Data confidence {confidence_label}")
+    return (min(caps) if caps else np.nan), reasons
+
+
+def compute_quality_score(ticker: str, metrics: dict, profile: str = None):
+    """
+    v2.0 scoring. Returns a dict that keeps the v1 keys
+    (quality_score, classification, component_scores, available_weight,
+    sector_caveat) and adds strength_score, durability_score,
+    discipline_score, data_confidence, confidence_label, deployment_cap,
+    cap_reasons, profile, manual_review, years_used.
+
+    The headline score is re-normalised over resolvable sub-scores, but
+    `data_confidence` (= resolvable policy weight) is reported and, when
+    low, caps deployment -- so thin evidence can no longer masquerade as
+    a clean 100.
+    """
+    profile = profile or resolve_profile(ticker, metrics.get("_sector", ""), metrics.get("_industry", ""))
+    table = _profile_table(profile)
+    overrides = PROFILE_THRESHOLD_OVERRIDES.get(profile, {})
+
     component_scores = {}
-    for metric_name in QUALITY_WEIGHTS:
-        component_scores[metric_name] = score_metric(metrics.get(metric_name), metric_name)
+    for name, (raw_key, thr_key, _pillar, _w) in table.items():
+        spec = overrides.get(thr_key)
+        if name == "net_debt_to_ebitda":
+            component_scores[name] = _score_leverage(metrics, spec)
+        else:
+            raw = metrics.get(raw_key)
+            if raw is None and raw_key == "dilution_multi_year":
+                raw = metrics.get("dilution_rate")
+            if raw_key == "dilution_multi_year" and (raw is None or (isinstance(raw, float) and np.isnan(raw))):
+                raw = metrics.get("dilution_rate")  # fall back to the latest-pair rate
+            component_scores[name] = score_metric(raw, thr_key, spec)
 
-    available = {k: v for k, v in component_scores.items() if not np.isnan(v)}
+    # v1-compatible latest-year gross margin score (reported, not weighted)
+    component_scores.setdefault("gross_margin", score_metric(metrics.get("gross_margin"), "gross_margin",
+                                                             overrides.get("gross_margin")))
 
-    if not available:
-        return {
-            "quality_score": np.nan,
-            "classification": classify_quality(np.nan),
-            "component_scores": component_scores,
-            "available_weight": 0.0,
-            "sector_caveat": SECTOR_CAVEAT_TICKERS.get(ticker.upper()),
-        }
+    avail = {k: v for k, v in component_scores.items() if k in table and not np.isnan(v)}
+    total_policy = sum(w for (_r, _t, _p, w) in table.values())
+    avail_weight = sum(table[k][3] for k in avail)
+    confidence = avail_weight / total_policy if total_policy else 0.0
+    conf_label = _confidence_label(confidence)
 
-    total_weight = sum(QUALITY_WEIGHTS[k] for k in available)
-    quality_score = sum(available[k] * QUALITY_WEIGHTS[k] for k in available) / total_weight
+    def pillar_score(pillar):
+        items = [(v, table[k][3]) for k, v in avail.items() if table[k][2] == pillar]
+        w = sum(x[1] for x in items)
+        return sum(v * wt for v, wt in items) / w if w else np.nan
+
+    if avail:
+        score = sum(v * table[k][3] for k, v in avail.items()) / avail_weight
+    else:
+        score = np.nan
+    # Insufficient evidence is never labelled as a quality tier.
+    classification = classify_quality(np.nan if conf_label == "Insufficient" else score)
+    cap, reasons = compute_deployment_cap(score, conf_label)
+
+    note = PROFILE_NOTES.get(profile)
+    caveat = SECTOR_CAVEAT_TICKERS.get((ticker or "").upper()) or note
+    manual = profile in PROFILE_MANUAL_REVIEW
+    if manual:
+        reasons.append(f"Manual review: {profile} profile needs data not available from Yahoo (no numeric cap applied)")
 
     return {
-        "quality_score": quality_score,
-        "classification": classify_quality(quality_score),
+        "quality_score": score,
+        "classification": classification,
         "component_scores": component_scores,
-        "available_weight": total_weight,  # <1.0 means some metrics were missing -- score is less complete
-        "sector_caveat": SECTOR_CAVEAT_TICKERS.get(ticker.upper()),
+        "available_weight": confidence,   # v1 key: share of policy weight resolved (now profile-relative)
+        "sector_caveat": caveat,
+        "strength_score": pillar_score("strength"),
+        "durability_score": pillar_score("durability"),
+        "discipline_score": pillar_score("discipline"),
+        "data_confidence": confidence,
+        "confidence_label": conf_label,
+        "deployment_cap": cap,
+        "cap_reasons": reasons,
+        "profile": profile,
+        "manual_review": manual,
+        "years_used": int(metrics.get("years_used", 0) or 0),
     }

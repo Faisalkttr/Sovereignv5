@@ -190,6 +190,8 @@ def _compute_engine_metrics(
         "Valuation Multiplier": np.nan,
         "Expectations Burden": np.nan,
         "Quality Score": np.nan,
+        "Quality Confidence": "N/A",
+        "Quality Cap": np.nan,
         "Conviction Score": np.nan,
         "Deployment Multiplier": np.nan,
         "Notes": "",
@@ -237,6 +239,12 @@ def _compute_engine_metrics(
             q_result = quality_engine.compute_quality_score(ticker, q_metrics)
             row["Quality Status"] = q_result["classification"]
             row["Quality Score"] = q_result["quality_score"]
+            row["Quality Confidence"] = q_result.get("confidence_label", "N/A")
+            q_cap = q_result.get("deployment_cap")
+            row["Quality Cap"] = np.nan if q_cap is None else q_cap
+            if q_result.get("manual_review"):
+                row["Notes"] = (row["Notes"] + " | " if row["Notes"] else "") + \
+                    f"Quality: {q_result.get('profile')} profile -- manual review"
     except Exception as e:
         row["Notes"] = (row["Notes"] + " | " if row["Notes"] else "") + f"Quality Engine exception: {e}"
 
@@ -269,7 +277,12 @@ def _compute_engine_metrics(
                 effective_mult = min(effective_mult, 0.50)
             elif burden >= 55:
                 effective_mult = min(effective_mult, 0.75)
-        if not np.isnan(quality_score):
+        # Quality Engine v2 supplies its own cap (score tiers + data-confidence);
+        # the most restrictive applies. Fall back to the v1 score tiers if absent.
+        q_cap = row["Quality Cap"]
+        if not np.isnan(q_cap):
+            effective_mult = min(effective_mult, q_cap)
+        elif row["Quality Confidence"] == "N/A" and not np.isnan(quality_score):
             if quality_score < 35:
                 effective_mult = min(effective_mult, 0.50)
             elif quality_score < 50:
@@ -413,7 +426,7 @@ with tab_grid:
         results_df = pd.DataFrame(results).sort_values("Conviction Score", ascending=False, na_position="last")
         col_order = ["Ticker", "Section", "Layer", "Structural Weight", "Core", "Valuation Status",
                      "Expectations Status", "Quality Status", "Valuation Multiplier", "Expectations Burden",
-                     "Quality Score", "Conviction Score", "Suggested $ Deployment", "Notes"]
+                     "Quality Score", "Quality Confidence", "Conviction Score", "Suggested $ Deployment", "Notes"]
         results_df = results_df[col_order]
 
         st.session_state["last_grid_scan_tickers"] = results_df["Ticker"].tolist()
@@ -526,7 +539,7 @@ with tab_adhoc:
 
         results_df = pd.DataFrame(results).sort_values("Conviction Score", ascending=False, na_position="last")
         col_order = ["Ticker", "Core", "Valuation Status", "Expectations Status", "Quality Status",
-                     "Valuation Multiplier", "Expectations Burden", "Quality Score", "Conviction Score",
+                     "Valuation Multiplier", "Expectations Burden", "Quality Score", "Quality Confidence", "Conviction Score",
                      "Hypothetical Weight", "Suggested $ Deployment", "Notes"]
         results_df = results_df[col_order]
 
