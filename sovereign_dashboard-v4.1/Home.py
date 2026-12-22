@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engines.expectations_engine import SovereignExpectationsEngine
 from engines import valuation_engine
 from engines import quality_engine
+from engines import macro_engine
 from sovereign_policy import CORE_ELIGIBILITY, DEPLOYMENT, MACRO, POLICY_VERSION
 import importlib
 
@@ -86,7 +87,31 @@ regime_owner = st.sidebar.radio(
          "AND the macro overlay, which double-counts macro stress.",
 )
 macro_only = regime_owner.startswith("Macro Engine")
-_macro_reading = st.session_state.get("macro_reading")
+# Macro reading: called directly from the Macro Engine module when a FRED key is available (secrets or
+# below); otherwise falls back to whatever the Macro page published in this session.
+try:
+    _fred_key = st.secrets.get("FRED_API_KEY")
+except Exception:
+    _fred_key = None
+if not _fred_key:
+    _fred_key = st.sidebar.text_input("FRED API key (optional -- enables live Macro Engine here)", type="password")
+_home_current_alloc = st.sidebar.slider(
+    "Your current deployed % (the Macro governor compares the model target with this)", 0, 100,
+    int(round(st.session_state.get("macro_reading", {}).get("current_alloc_used", 0.5) * 100)), 1,
+    help="Only used when Home calls the Macro Engine itself. The governor trims the target when it "
+         "deviates strongly from what you actually hold.",
+) / 100
+_macro_reading, _macro_err = None, None
+if _fred_key:
+    _macro_reading, _macro_err = macro_engine.get_macro_reading(_fred_key, _home_current_alloc)
+    if _macro_err:
+        st.sidebar.warning(f"Macro Engine unavailable: {_macro_err}")
+if _macro_reading is None:
+    _macro_reading = st.session_state.get("macro_reading")
+else:
+    st.sidebar.caption(f"Live Macro Engine: {_macro_reading['phase']} / {_macro_reading['confidence']} "
+                       f"(as of {_macro_reading['as_of']})")
+    st.session_state["macro_reading"] = _macro_reading
 _use_macro_auto = False
 _auto = 1.0
 if _macro_reading and _macro_reading.get("allocation_target"):
@@ -116,8 +141,9 @@ macro_mode_for_valuation = st.sidebar.selectbox(
         "🟡 Transition / K-Polarization (Contracting Liquidity)",
         "🔴 Forced System Crunch / Active Asset Stripping",
     ],
-    index=1,
+    index={"Expansion": 0, "Transition": 1, "Crunch": 2}.get((_macro_reading or {}).get("regime_three_state"), 1),
     disabled=macro_only,
+    help="Defaults to the Macro Engine's three-state regime when a live reading is available.",
 )
 # What the valuation engine actually sees: regime-neutral when the Macro Engine owns regime policy.
 valuation_regime_mode = "🟢 Expansion Mode (Unrestricted System Liquidity)" if macro_only else macro_mode_for_valuation
