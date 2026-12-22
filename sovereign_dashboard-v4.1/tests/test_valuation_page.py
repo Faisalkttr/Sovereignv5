@@ -1,0 +1,37 @@
+import numpy as np
+import pandas as pd
+from streamlit.testing.v1 import AppTest
+
+from engines import valuation_engine
+
+
+def _run(monkeypatch, fund_status):
+    idx = pd.date_range("2020-01-01", periods=1600)
+    rng = np.random.default_rng(3)
+    ps = pd.Series(np.linspace(8.0, 1.0, 1600) + rng.normal(0, 0.05, 1600), index=idx)
+    ps.iloc[-1] = 0.9
+    df = pd.DataFrame({"PS_Ratio": ps})
+    df.attrs.update({"sector": "CONSUMER CYCLICAL", "valuation_model": "PS"})
+    monkeypatch.setattr(valuation_engine, "get_hardened_valuation_data_v2",
+                        lambda t, y: (df, None, "quarterly", "", "CONSUMER CYCLICAL", "PS"))
+    monkeypatch.setattr(valuation_engine, "get_fundamental_cross_check",
+                        lambda t: {"status": fund_status, "warnings": ["revenue shrinking"]})
+    at = AppTest.from_file("../pages/2_Valuation_Engine.py", default_timeout=60)
+    at.run()
+    return at
+
+
+def test_v5_first_and_legacy_collapsed(monkeypatch):
+    at = _run(monkeypatch, "Supported")
+    assert not at.exception
+    heads = [m.value for m in at.markdown]
+    assert any("v5.0 Consensus Decision" in h for h in heads)
+    assert any("legacy, NOT used by Home.py" in e.label for e in at.expander)
+    # the v5 badge is rendered outside the legacy expander
+    assert any("Normal Range" in i.value for i in at.info)
+
+
+def test_trap_badge_is_warning(monkeypatch):
+    at = _run(monkeypatch, "Deteriorating")
+    assert not at.exception
+    assert any("Fundamentals Deteriorating" in w.value for w in at.warning)

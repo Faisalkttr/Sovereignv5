@@ -594,34 +594,7 @@ if ticker_input:
                     st.markdown(f"- {note}")
 
         # --------------------------------------------------------------
-        # 6-Column Metrics Bar Setup
-        # --------------------------------------------------------------
-
-        m1, m2, m3, m4, m5, m6 = st.columns(6)
-
-        m1.metric(f"Current {ratio_label}", f"{current_ratio:.2f}")
-        m2.metric(f"{lookback_years}Y Mean", f"{mean_ratio:.2f}")
-        m3.metric("Standard Z", f"{z_score:.2f}")
-        m4.metric("Robust Z (MAD)", f"{robust_z_score:.2f}")
-        m5.metric("Valuation Drawdown", f"{valuation_drawdown:.1f}%")
-
-        if "Value" in status_stance:
-            m6.info(status_stance)
-        elif "Scarcity" in status_stance or "Regime" in status_stance:
-            m6.subheader(status_stance)
-        elif "Halt" in status_stance or "Fragility" in status_stance:
-            m6.error(status_stance)
-        elif "Premium" in status_stance or "Expectation" in status_stance:
-            m6.warning(status_stance)
-        else:
-            m6.success(status_stance)
-
-        # --------------------------------------------------------------
-        # Allocation Ticket Output Framework Render
-        # --------------------------------------------------------------
-
-        # --------------------------------------------------------------
-        # v5.0 consensus decision (the v4.2.1 ticket below is the reference)
+        # v5.0 consensus decision: THE verdict (this is what Home.py uses)
         # --------------------------------------------------------------
         try:
             _v5_probe = valuation_engine.valuation_decision(
@@ -630,7 +603,19 @@ if ticker_input:
             v5 = valuation_engine.valuation_decision(
                 ratio_series, current_ratio, is_core, z_threshold, macro_mode, floors_config,
                 report_freq=report_freq, fundamentals=_fund)
-            st.markdown("### 🧭 v5.0 Consensus Decision")
+            st.markdown("## 🧭 v5.0 Consensus Decision")
+            st.caption("This is the verdict Home.py uses. The v4.2.1 view further down is kept as a reference only.")
+            _badge = f"### {v5['status']}"
+            if v5["signal"] == "DEEP_VALUE" and "Deteriorating" not in v5["status"]:
+                st.success(_badge)
+            elif "Deteriorating" in v5["status"] or v5["signal"] in ("CONFLICTING", "INSUFFICIENT_VALUATION_HISTORY"):
+                st.warning(_badge)
+            elif v5["signal"] == "PRESSURE":
+                st.error(_badge)
+            elif v5["signal"] == "PREMIUM":
+                st.warning(_badge)
+            else:
+                st.info(_badge)
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("v5 Signal", v5["signal"].replace("_", " ").title())
             c2.metric("v5 Multiplier", f"{v5['multiplier']:.2f}x", help="v4.2.1 reference multiplier: "
@@ -639,69 +624,104 @@ if ticker_input:
                       help=f"{v5['history']['n_obs']} daily points, ~{v5['history']['independent_obs']:.0f} "
                            "independent reporting periods")
             c4.metric("Fundamental Cross-check", v5["fundamentals_status"])
-            st.caption(v5["status"] + " -- " + " | ".join(v5["reasons"]))
+            d1, d2, d3 = st.columns(3)
+            d1.metric("v5 Deployment (of base tranche)", f"{base_tranche * v5['multiplier']:,.2f}")
+            d2.metric("Core Classification", "Sovereign Core" if is_core else "Tactical Layer")
+            d3.metric("Macro Posture", macro_mode)
+            for _r in v5["reasons"]:
+                st.write(f"- {_r}")
             if v5["multiplier"] != allocation_multiplier:
-                st.info("v5 differs from the v4.2.1 reference below -- consensus voting, history confidence "
-                        "or the fundamental cross-check changed the outcome. The ticket below is unchanged v4.2.1 logic.")
+                st.caption(f"v5 differs from the v4.2.1 reference ({allocation_multiplier:.2f}x): consensus voting, "
+                           "history confidence or the fundamental cross-check changed the outcome.")
         except Exception as _e:
             st.warning(f"v5 decision unavailable: {_e}")
 
-        st.markdown("### 🎫 Model Posture Assessment Ticket")
+        with st.expander("📜 v4.2.1 reference view (legacy, NOT used by Home.py)", expanded=False):
+            st.caption("Kept for comparison. Its badge and ticket use the old single-indicator logic, so they can disagree with the v5 verdict above.")
+            # --------------------------------------------------------------
+            # 6-Column Metrics Bar Setup
+            # --------------------------------------------------------------
 
-        box_bg = "#1e293b"
-        border_line = "#3b82f6" if is_core else "#f97316"
+            m1, m2, m3, m4, m5, m6 = st.columns(6)
 
-        st.markdown(
-            f"<div style='padding: 22px; background-color: {box_bg}; border-radius: 8px; border-left: 8px solid {border_line};'>"
-            f"<h4>Target Tracking Asset: <b>{ticker_input}</b> | Core Tier Designation Status: {'TRUE' if is_core else 'FALSE'}</h4>"
-            f"<ul>"
-            f"<li><b>Sector Classification:</b> {sector}</li>"
-            f"<li><b>Valuation Model:</b> {ratio_label}</li>"
-            f"<li><b>Model Capital Posture:</b> <b>{action_class}</b></li>"
-            f"<li><b>Macro System Condition Matrix:</b> {macro_mode}</li>"
-            f"<li><b>Designated Input Target Base Single-Tranche:</b> {base_tranche:,.2f}</li>"
-            f"<li><b>Deployment Velocity Scale Multiplier:</b> <b>{allocation_multiplier:.2f}x</b></li>"
-            f"<li><b>Calculated Model Deployment Capital Amount:</b> <span style='font-size: 1.15em; color:#4ade80;'><b>{model_deployment_amount:,.2f}</b></span></li>"
-            f"<li><b>Undeployed Capital Liquidity Cash Reserve (Optionality Buffer):</b> <span style='font-size: 1.15em; color:#f87171;'><b>{reserved_cash:,.2f}</b></span></li>"
-            f"<li><b>System Logic Pipeline Routing:</b> {explanation}</li>"
-            f"<li><b>Execution Hygiene Note:</b> If acting on the model externally, use disciplined limit-order behaviour and avoid chasing wide spreads or volatile openings.</li>"
-            f"</ul>"
-            f"</div>",
-            unsafe_allow_html=True
-        )
+            m1.metric(f"Current {ratio_label}", f"{current_ratio:.2f}")
+            m2.metric(f"{lookback_years}Y Mean", f"{mean_ratio:.2f}")
+            m3.metric("Standard Z", f"{z_score:.2f}")
+            m4.metric("Robust Z (MAD)", f"{robust_z_score:.2f}")
+            m5.metric("Valuation Drawdown", f"{valuation_drawdown:.1f}%")
 
-        st.caption(
-            "⚡ *Model parameters represent a closed-loop rule-based systematic risk management protocol "
-            "and do not describe personalized financial or investment advice.*"
-        )
+            if "Value" in status_stance:
+                m6.info(status_stance)
+            elif "Scarcity" in status_stance or "Regime" in status_stance:
+                m6.subheader(status_stance)
+            elif "Halt" in status_stance or "Fragility" in status_stance:
+                m6.error(status_stance)
+            elif "Premium" in status_stance or "Expectation" in status_stance:
+                m6.warning(status_stance)
+            else:
+                m6.success(status_stance)
 
-        # --------------------------------------------------------------
-        # Model Posture Narrative Panel Interpretation Block
-        # --------------------------------------------------------------
+            # --------------------------------------------------------------
+            # Allocation Ticket Output Framework Render
+            # --------------------------------------------------------------
 
-        st.markdown("### 🧭 Model Posture Interpretation")
+            st.markdown("#### v4.2.1 Assessment Ticket")
 
-        p1, p2, p3, p4 = st.columns(4)
+            box_bg = "#1e293b"
+            border_line = "#3b82f6" if is_core else "#f97316"
 
-        p1.metric("Core Classification", "Sovereign Core" if is_core else "Tactical Layer")
-        p2.metric("Capital Posture", action_class)
-        p3.metric("Liquidity Reserve Saved", f"{reserved_cash:,.2f}")
-        p4.metric("Model Deployment Size", f"{model_deployment_amount:,.2f}")
-
-        if is_core and allocation_multiplier > 0:
-            st.info(
-                "Sovereign Core logic is active. The model throttles deployment intensity when valuation pressure rises, "
-                "but preserves a structural accumulation floor unless you manually change the core floor input fields."
+            st.markdown(
+                f"<div style='padding: 22px; background-color: {box_bg}; border-radius: 8px; border-left: 8px solid {border_line};'>"
+                f"<h4>Target Tracking Asset: <b>{ticker_input}</b> | Core Tier Designation Status: {'TRUE' if is_core else 'FALSE'}</h4>"
+                f"<ul>"
+                f"<li><b>Sector Classification:</b> {sector}</li>"
+                f"<li><b>Valuation Model:</b> {ratio_label}</li>"
+                f"<li><b>Model Capital Posture:</b> <b>{action_class}</b></li>"
+                f"<li><b>Macro System Condition Matrix:</b> {macro_mode}</li>"
+                f"<li><b>Designated Input Target Base Single-Tranche:</b> {base_tranche:,.2f}</li>"
+                f"<li><b>Deployment Velocity Scale Multiplier:</b> <b>{allocation_multiplier:.2f}x</b></li>"
+                f"<li><b>Calculated Model Deployment Capital Amount:</b> <span style='font-size: 1.15em; color:#4ade80;'><b>{model_deployment_amount:,.2f}</b></span></li>"
+                f"<li><b>Undeployed Capital Liquidity Cash Reserve (Optionality Buffer):</b> <span style='font-size: 1.15em; color:#f87171;'><b>{reserved_cash:,.2f}</b></span></li>"
+                f"<li><b>System Logic Pipeline Routing:</b> {explanation}</li>"
+                f"<li><b>Execution Hygiene Note:</b> If acting on the model externally, use disciplined limit-order behaviour and avoid chasing wide spreads or volatile openings.</li>"
+                f"</ul>"
+                f"</div>",
+                unsafe_allow_html=True
             )
-        elif not is_core and allocation_multiplier == 0:
-            st.warning(
-                "Tactical Layer pause is active. The model is preserving cash optionality because valuation pressure, macro regimes, "
-                "or both are unfavorable for fresh position entry."
+
+            st.caption(
+                "⚡ *Model parameters represent a closed-loop rule-based systematic risk management protocol "
+                "and do not describe personalized financial or investment advice.*"
             )
-        else:
-            st.info(
-                "The model balances micro-valuation metrics, skewness indices, and macro liquidity conditions to determine systemic capital pacing."
-            )
+
+            # --------------------------------------------------------------
+            # Model Posture Narrative Panel Interpretation Block
+            # --------------------------------------------------------------
+
+            st.markdown("#### v4.2.1 Interpretation")
+
+            p1, p2, p3, p4 = st.columns(4)
+
+            p1.metric("Core Classification", "Sovereign Core" if is_core else "Tactical Layer")
+            p2.metric("Capital Posture", action_class)
+            p3.metric("Liquidity Reserve Saved", f"{reserved_cash:,.2f}")
+            p4.metric("Model Deployment Size", f"{model_deployment_amount:,.2f}")
+
+            if is_core and allocation_multiplier > 0:
+                st.info(
+                    "Sovereign Core logic is active. The model throttles deployment intensity when valuation pressure rises, "
+                    "but preserves a structural accumulation floor unless you manually change the core floor input fields."
+                )
+            elif not is_core and allocation_multiplier == 0:
+                st.warning(
+                    "Tactical Layer pause is active. The model is preserving cash optionality because valuation pressure, macro regimes, "
+                    "or both are unfavorable for fresh position entry."
+                )
+            else:
+                st.info(
+                    "The model balances micro-valuation metrics, skewness indices, and macro liquidity conditions to determine systemic capital pacing."
+                )
+
 
         # --------------------------------------------------------------
         # Chart Block 1: Structural vs Robust Multi-Regime Mapping Engine
