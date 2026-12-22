@@ -5,7 +5,7 @@ from streamlit.testing.v1 import AppTest
 from engines import valuation_engine
 
 
-def _run(monkeypatch, fund_status):
+def _run(monkeypatch, fund_status, click=True):
     idx = pd.date_range("2020-01-01", periods=1600)
     rng = np.random.default_rng(3)
     ps = pd.Series(np.linspace(8.0, 1.0, 1600) + rng.normal(0, 0.05, 1600), index=idx)
@@ -20,6 +20,8 @@ def _run(monkeypatch, fund_status):
                                    "operating_margin_median": 0.11, "fcf_margin_latest": 0.03})
     at = AppTest.from_file("../pages/2_Valuation_Engine.py", default_timeout=60)
     at.run()
+    if click:
+        at.button(key="val_run_btn").click().run()
     return at
 
 
@@ -38,3 +40,16 @@ def test_trap_badge_is_warning(monkeypatch):
     at = _run(monkeypatch, "Deteriorating")
     assert not at.exception
     assert any("Fundamentals Deteriorating" in w.value for w in at.warning)
+
+
+def test_nothing_loads_until_run_is_clicked(monkeypatch):
+    calls = []
+    at = _run(monkeypatch, "Supported", click=False)
+    assert not at.exception
+    assert not any("v5.0 Consensus Decision" in m.value for m in at.markdown)
+    assert any("Run analysis" in i.value for i in at.info)
+    at.button(key="val_run_btn").click().run()
+    assert any("v5.0 Consensus Decision" in m.value for m in at.markdown)
+    # editing the symbol afterwards needs a new click
+    at.text_input[0].set_value("NKE").run()
+    assert not any("v5.0 Consensus Decision" in m.value for m in at.markdown)

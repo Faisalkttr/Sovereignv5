@@ -428,7 +428,16 @@ ticker_input = st.text_input(
     value="PANW"
 ).upper().strip()
 
-if ticker_input:
+if st.button("🔍 Run analysis", type="primary", key="val_run_btn"):
+    st.session_state["val_run_ticker"] = ticker_input
+
+_analysis_ready = bool(ticker_input) and st.session_state.get("val_run_ticker") == ticker_input
+if ticker_input and not _analysis_ready:
+    st.info("Enter a symbol and click **Run analysis**. Nothing is fetched until you do. "
+            "After a run, changing the sidebar settings re-computes the same symbol from the cache; "
+            "changing the symbol needs a new click.")
+
+if _analysis_ready:
     is_core = resolve_is_core(ticker_input, SOVEREIGN_CORE)
 
     with st.spinner(f"Splicing matrix components for {ticker_input}..."):
