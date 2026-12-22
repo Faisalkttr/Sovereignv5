@@ -1,3 +1,4 @@
+import pytest
 import pandas as pd
 
 import structural_grid as g
@@ -68,3 +69,40 @@ def test_correlation_clusters_merge_chains():
     pairs = pe.flag_correlated_pairs(corr, 0.8)
     assert len(pairs) == 2
     assert pe.cluster_correlated_groups(pairs) == [{"A", "B", "C"}]
+
+
+
+# ---- deployment caps / holdings (audit item 4) ----
+from engines.portfolio_engine import apply_deployment_caps, parse_holdings  # noqa: E402
+
+
+def test_parse_holdings_formats_and_bad_lines():
+    held, bad = parse_holdings("aapl 1200\nMSFT, 3,500.50\nnvda: $400\n# comment\nAAPL 300\nnonsense line here\n")
+    assert held == {"AAPL": 1500.0, "MSFT": 3500.5, "NVDA": 400.0}
+    assert bad == ["nonsense line here"]
+
+
+def test_position_cap_and_holdings_net_buy():
+    rows = [{"ticker": "AAA", "section": "S", "layer": "L1", "engine_target": 15000.0},
+            {"ticker": "BBB", "section": "S", "layer": "L2", "engine_target": 4000.0}]
+    out = apply_deployment_caps(rows, 100000.0, held={"AAA": 3000.0, "BBB": 9000.0})
+    assert out["AAA"]["capped_target"] == 10000.0 and out["AAA"]["buy"] == 7000.0      # 10% position limit
+    assert "position limit 10%" in out["AAA"]["reasons"][0]
+    assert out["BBB"]["buy"] == 0.0 and out["BBB"]["held"] == 9000.0                    # already above target: no buy
+
+
+def test_layer_and_section_caps_scale_pro_rata():
+    rows = [{"ticker": t, "section": "S", "layer": "L", "engine_target": 9000.0} for t in ("A", "B", "C")]
+    out = apply_deployment_caps(rows, 100000.0)          # 27,000 asked; layer limit 15,000
+    assert sum(v["capped_target"] for v in out.values()) == pytest.approx(15000.0)
+    assert all(v["capped_target"] == pytest.approx(5000.0) for v in out.values())
+    assert any("layer limit" in r for r in out["A"]["reasons"])
+    wide = [{"ticker": f"T{i}", "section": "S", "layer": f"L{i}", "engine_target": 9000.0} for i in range(4)]
+    o2 = apply_deployment_caps(wide, 100000.0)           # layers fine (9k < 15k) but section total 36k > 25k
+    assert sum(v["capped_target"] for v in o2.values()) == pytest.approx(25000.0)
+
+
+def test_nan_target_stays_nan_and_never_exceeds_limits():
+    out = apply_deployment_caps([{"ticker": "X", "section": "S", "layer": "L", "engine_target": float("nan")}], 1000.0)
+    assert out["X"]["buy"] != out["X"]["buy"]
+    assert apply_deployment_caps([], 0.0) == {}

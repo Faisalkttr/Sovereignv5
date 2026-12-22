@@ -81,4 +81,8 @@ EXPECTATIONS = {
 # 8. Final deployment (applied in Home.py after every engine cap and the macro multiplier)
 DEPLOYMENT = {
     "max_final_multiplier": 1.50,   # no combination of valuation x macro may exceed the valuation matrix maximum
+    # Multiplier ceiling when an engine has NO usable result (failed fetch / insufficient evidence).
+    # A missing engine is treated the same way in the score and in the dollars: the score is built from
+    # the engines that did report (and says "n of 3"), and dollars are limited by these ceilings.
+    "missing_engine_caps": {"valuation": 0.0, "expectations": 0.50, "quality": 0.0},
 }

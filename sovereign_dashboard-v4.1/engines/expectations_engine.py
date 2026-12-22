@@ -6,6 +6,11 @@ import pandas as pd
 import yfinance as yf
 
 from sovereign_policy import EXPECTATIONS as _EXP, POLICY_VERSION
+from yf_data import (  # shared data layer
+    REVENUE_CANDIDATES as _REVENUE_CANDIDATES, REVENUE_EXCLUDE as _REVENUE_EXCLUDE,
+    find_revenue_row, get_statement as _shared_get_statement, get_ticker as _get_ticker,
+    norm_label as _norm_label,
+)
 
 # ----------------------------------------------------------------------
 # Revenue-row resolution (tolerant of Yahoo/Morningstar label changes)
@@ -15,54 +20,10 @@ from sovereign_policy import EXPECTATIONS as _EXP, POLICY_VERSION
 # Profit/Loss", revenue broken into components). An exact-match lookup on
 # "Total Revenue" then finds nothing and every downstream engine reports
 # "no usable revenue data" even though the statement itself loaded fine.
-_REVENUE_CANDIDATES = [
-    "Total Revenue", "Total Revenues", "Revenue", "Revenues", "Net Revenue",
-    "Net Sales", "Total Net Sales", "Sales", "Net Sales Revenue",
-    "Operating Revenue", "Total Operating Revenue",
-]
-_REVENUE_EXCLUDE = (
-    "cost", "expense", "growth", "pershare", "margin", "deferred", "unearned",
-    "receivable", "interest", "gain", "loss", "tax", "percent", "other",
-    "forecast", "estimate", "income",
-)
 
 
-def _norm_label(label) -> str:
-    return re.sub(r"[^a-z0-9]", "", str(label).lower())
 
 
-def find_revenue_row(fin_df):
-    """
-    Returns the index label of the best total-revenue row in a yfinance
-    statement DataFrame, or None. Order: exact (normalized) candidates first,
-    then any label containing 'total' + 'revenue'/'sales' that isn't a cost/growth/
-    per-share/etc. line, choosing the one with the largest latest value
-    (components can't exceed the total).
-    """
-    if fin_df is None or fin_df.empty:
-        return None
-
-    norm_map = {_norm_label(lbl): lbl for lbl in fin_df.index}
-    for cand in _REVENUE_CANDIDATES:
-        lbl = norm_map.get(_norm_label(cand))
-        if lbl is not None and fin_df.loc[lbl].dropna().shape[0] > 0:
-            return lbl
-
-    best, best_val = None, -np.inf
-    for lbl in fin_df.index:
-        n = _norm_label(lbl)
-        # Only accept labels that read as a TOTAL. A lone component line
-        # (e.g. "Product Revenue") would silently understate revenue and
-        # produce a wrong P/S, which is worse than falling through to
-        # info['totalRevenue'].
-        if ("revenue" in n or "sales" in n) and "total" in n and not any(x in n for x in _REVENUE_EXCLUDE):
-            row = pd.to_numeric(fin_df.loc[lbl], errors="coerce").dropna()
-            if row.empty:
-                continue
-            val = float(row.sort_index().iloc[-1])
-            if val > best_val:
-                best, best_val = lbl, val
-    return best
 
 
 class SovereignExpectationsEngine:
@@ -114,7 +75,7 @@ class SovereignExpectationsEngine:
             raise ValueError("A non-empty string ticker is required.")
         self.ticker = ticker.upper().strip()
         self.is_core = is_core
-        self.stock = yf.Ticker(self.ticker)
+        self.stock = _get_ticker(self.ticker)
 
         # Output Metrics Container
         self.metrics = {}
@@ -152,54 +113,11 @@ class SovereignExpectationsEngine:
                 return np.nan
         return np.nan
 
-    _STATEMENT_ALIASES = {
-        "financials": ["financials", "income_stmt", "get_income_stmt"],
-        "quarterly_financials": ["quarterly_financials", "quarterly_income_stmt"],
-    }
-
     def _safe_get_df(self, attr_name: str) -> pd.DataFrame:
-        """
-        Safely extracts DataFrames from volatile yfinance endpoints. Tries
-        known aliases (yfinance has renamed these across versions) and
-        remembers the last exception so callers can report WHY a frame is
-        empty (rate-limit/network) instead of just "no data".
-
-        yfinance >= 1.x defaults to config.debug.hide_exceptions = True: a
-        failed statement fetch is only LOGGED and an empty DataFrame comes
-        back, which is indistinguishable from "this ticker has no revenue".
-        That is exactly how a Yahoo-side block looks like a data problem. We
-        turn the real exception back on for the duration of this call (and
-        restore it afterwards) so the true cause lands in self._fetch_errors.
-        """
+        """Statement via the shared data layer; real failure causes land in self._fetch_errors."""
         if not hasattr(self, "_fetch_errors"):
             self._fetch_errors = {}
-
-        dbg, prev = None, None
-        try:
-            dbg = yf.config.debug
-            prev = dbg.hide_exceptions
-            dbg.hide_exceptions = False
-        except Exception:
-            dbg = None  # older yfinance without config API
-
-        try:
-            for name in self._STATEMENT_ALIASES.get(attr_name, [attr_name]):
-                try:
-                    attr = getattr(self.stock, name)
-                    result = attr() if callable(attr) else attr
-                    if isinstance(result, pd.DataFrame) and not result.empty:
-                        return result
-                except AttributeError:
-                    continue  # alias not present in this yfinance version
-                except Exception as e:
-                    self._fetch_errors[attr_name] = f"{type(e).__name__}: {str(e)[:160]}"
-        finally:
-            if dbg is not None:
-                try:
-                    dbg.hide_exceptions = prev
-                except Exception:
-                    pass
-        return pd.DataFrame()
+        return _shared_get_statement(self.stock, attr_name, self._fetch_errors)
 
     def _get_info(self) -> dict:
         """

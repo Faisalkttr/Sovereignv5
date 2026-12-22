@@ -23,6 +23,7 @@ WHAT THIS DELIBERATELY DOES NOT DO
   and tickers you've already chosen, is the RESULT a sane portfolio?
 """
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 import yfinance as yf
@@ -242,3 +243,73 @@ def classify_portfolio_health(concentration: dict, correlation_pairs: list[dict]
     if n_breaches <= 2 or n_corr <= 5:
         return "🟡 Some Concentration Risk"
     return "🔴 Significantly Concentrated"
+
+
+# ----------------------------------------------------------------------
+# Deployment caps: turns engine-sized target dollars into position-, layer- and
+# section-capped targets and a buy amount net of what is already held.
+# ----------------------------------------------------------------------
+def parse_holdings(text: str) -> tuple[dict, list[str]]:
+    """
+    Parses a pasted holdings list, one `TICKER amount` per line ("AAPL 1200", "AAPL,1200", "aapl: 1,200.50").
+    Returns ({TICKER: dollars}, [lines that could not be read]). Duplicate tickers add up.
+    """
+    import re
+    held, bad = {}, []
+    for raw in (text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^([A-Za-z0-9.\-^=]+)\s*[,:=\s]\s*\$?\s*([0-9][0-9,]*\.?[0-9]*)$", line)
+        if not m:
+            bad.append(raw)
+            continue
+        held[m.group(1).upper()] = held.get(m.group(1).upper(), 0.0) + float(m.group(2).replace(",", ""))
+    return held, bad
+
+
+def apply_deployment_caps(rows: list[dict], portfolio_value: float, limits: dict = None, held: dict = None) -> dict:
+    """
+    rows: [{"ticker", "section", "layer", "engine_target"}] where engine_target is the $ the engines ask for
+    (structural weight x portfolio x multiplier; NaN allowed).
+
+    Per ticker it applies, in order: max_single_position, then max_layer and max_section (pro-rata scale-down across
+    the scanned tickers sharing that layer / section). The buy amount is the capped target minus what you already
+    hold, floored at zero. NOT applied here: correlation limits and the cash buffer (the cash sleeve is a grid item).
+
+    Returns {ticker: {"capped_target", "held", "buy", "reasons": [...]}}.
+    """
+    limits = limits or DEFAULT_LIMITS
+    held = {k.upper(): v for k, v in (held or {}).items()}
+    out = {}
+    pos_cap = limits["max_single_position"] * portfolio_value
+    work = {}
+    for r in rows:
+        t = r["ticker"]
+        target = r.get("engine_target")
+        if target is None or target != target:
+            out[t] = {"capped_target": np.nan, "held": held.get(t.upper(), 0.0), "buy": np.nan, "reasons": []}
+            continue
+        reasons = []
+        if target > pos_cap:
+            target, reasons = pos_cap, [f"position limit {limits['max_single_position']:.0%}"]
+        work[t] = {"target": target, "reasons": reasons, "layer": (r.get("section"), r.get("layer")),
+                   "section": r.get("section")}
+
+    for key_name, limit_key, label in (("layer", "max_layer", "layer"), ("section", "max_section", "section")):
+        groups = {}
+        for t, w in work.items():
+            groups.setdefault(w[key_name], []).append(t)
+        for members in groups.values():
+            total = sum(work[t]["target"] for t in members)
+            allowed = limits[limit_key] * portfolio_value
+            if total > allowed > 0 or (allowed == 0 and total > 0):
+                scale = allowed / total if total else 0.0
+                for t in members:
+                    work[t]["target"] *= scale
+                    work[t]["reasons"].append(f"{label} limit {limits[limit_key]:.0%}")
+
+    for t, w in work.items():
+        h = held.get(t.upper(), 0.0)
+        out[t] = {"capped_target": w["target"], "held": h, "buy": max(w["target"] - h, 0.0), "reasons": w["reasons"]}
+    return out

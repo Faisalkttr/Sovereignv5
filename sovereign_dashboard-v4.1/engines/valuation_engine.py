@@ -378,64 +378,12 @@ def _normalize_datetime_index(obj):
 
 # yfinance has renamed several statement accessors across versions; try each
 # alias before declaring a statement empty.
-_STATEMENT_ALIASES = {
-    "financials": ["financials", "income_stmt"],
-    "quarterly_financials": ["quarterly_financials", "quarterly_income_stmt"],
-    "balance_sheet": ["balance_sheet", "balancesheet"],
-    "quarterly_balance_sheet": ["quarterly_balance_sheet", "quarterly_balancesheet"],
-    "cashflow": ["cashflow", "cash_flow"],
-}
 
 
-def _safe_get_df(stock, attr_name, errors=None):
-    """
-    Safely extracts a DataFrame from volatile yfinance endpoints, trying known
-    aliases. If `errors` (a dict) is given, real failures (rate limit /
-    network) are recorded in it so callers can say WHY a statement is empty.
-    """
-    for name in _STATEMENT_ALIASES.get(attr_name, [attr_name]):
-        try:
-            attr = getattr(stock, name)
-            result = attr() if callable(attr) else attr
-            if isinstance(result, pd.DataFrame) and not result.empty:
-                return result
-        except AttributeError:
-            continue
-        except Exception as e:
-            if errors is not None:
-                errors[attr_name] = f"{type(e).__name__}: {str(e)[:120]}"
-
-    return pd.DataFrame()
 
 
-def _norm_label(label):
-    return re.sub(r"[^a-z0-9]", "", str(label).lower())
 
 
-def _first_present(df, candidates):
-    """
-    Returns the first row label from candidates that exists in df.index.
-    Exact match first, then a case/space/punctuation-insensitive match, so
-    "Total Revenues" / "total_revenue" / "OperatingIncome" style variations
-    from Yahoo's Morningstar-based statements still resolve.
-    """
-    if df is None or df.empty:
-        return None
-
-    for label in candidates:
-        if label in df.index:
-            return label
-
-    norm_map = {}
-    for existing in df.index:
-        norm_map.setdefault(_norm_label(existing), existing)
-
-    for label in candidates:
-        hit = norm_map.get(_norm_label(label))
-        if hit is not None:
-            return hit
-
-    return None
 
 
 def _latest_value(df, row_label):
@@ -795,45 +743,8 @@ def _merge_point_in_time_onto_daily(df_daily, history_series, column_name, lag_d
 # Revenue builder for P/S model
 # ----------------------------------------------------------------------
 
-_REVENUE_CANDIDATES = [
-    "Total Revenue", "TotalRevenue", "Total Revenues", "Revenue", "Revenues",
-    "Net Revenue", "Net Sales", "Total Net Sales", "Sales", "Operating Revenue",
-    "Total Operating Revenue",
-]
-_REVENUE_EXCLUDE = (
-    "cost", "expense", "growth", "pershare", "margin", "deferred", "unearned",
-    "receivable", "interest", "gain", "loss", "tax", "percent", "other",
-    "forecast", "estimate", "income",
-)
 
 
-def _find_revenue_row(fin_df):
-    """
-    Best total-revenue row label, or None. Exact/normalized candidate match
-    first; then any label that reads as a TOTAL revenue/sales line (not a
-    cost/growth/per-share/etc. line), choosing the largest latest value. A lone
-    component line (e.g. "Product Revenue") is deliberately NOT accepted -- it
-    would silently understate revenue and give a wrong ratio.
-    """
-    if fin_df is None or fin_df.empty:
-        return None
-
-    label = _first_present(fin_df, _REVENUE_CANDIDATES)
-    if label is not None and fin_df.loc[label].dropna().shape[0] > 0:
-        return label
-
-    best, best_val = None, -np.inf
-    for lbl in fin_df.index:
-        n = _norm_label(lbl)
-        if ("revenue" in n or "sales" in n) and "total" in n and not any(x in n for x in _REVENUE_EXCLUDE):
-            row = pd.to_numeric(fin_df.loc[lbl], errors="coerce").dropna()
-            if row.empty:
-                continue
-            val = float(row.sort_index().iloc[-1])
-            if val > best_val:
-                best, best_val = lbl, val
-
-    return best
 
 
 def _classify_frequency(series):
@@ -1530,6 +1441,12 @@ def sovereign_allocation_engine(
 # All cut-offs below are stated policy proposals, NOT backtested.
 # ======================================================================
 
+from yf_data import (  # shared data layer (one implementation for all engines)
+    REVENUE_CANDIDATES as _REVENUE_CANDIDATES, REVENUE_EXCLUDE as _REVENUE_EXCLUDE,
+    find_revenue_row as _find_revenue_row, first_present as _first_present, get_statement as _safe_get_df,
+    get_ticker as _get_ticker, norm_label as _norm_label,
+)
+
 # --- policy constants come from sovereign_policy.py (centralised, versioned, unbacktested) ---
 from sovereign_policy import (  # noqa: E402
     STATISTICAL as _STAT, DATA_CONFIDENCE as _CONF, DEPLOYMENT_CAPS as _CAPS,
@@ -1733,7 +1650,7 @@ class _FundamentalFetchError(Exception):
 
 @st.cache_data(ttl=86400)
 def _cached_fundamental_cross_check(ticker: str):
-    stock = yf.Ticker(ticker)
+    stock = _get_ticker(ticker)
     income = _safe_get_df(stock, "financials")
     cashflow = _safe_get_df(stock, "cashflow")
     if income.empty:
@@ -1896,7 +1813,7 @@ def _build_valuation_v2(ticker, years):
     data_quality_notes = []
 
     try:
-        stock = yf.Ticker(ticker)
+        stock = _get_ticker(ticker)
 
         try:
             info = stock.info or {}

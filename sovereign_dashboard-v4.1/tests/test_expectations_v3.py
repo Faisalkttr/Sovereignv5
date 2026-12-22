@@ -9,6 +9,8 @@ from engines.expectations_engine import SovereignExpectationsEngine as Eng
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
     monkeypatch.setattr(yf, "Ticker", lambda t: object())
+    import yf_data
+    yf_data.clear_all()
 
 
 def frame(rev_growth=0.10, years=5, mcap_mult=10.0, ps_shape=None, source="shared_valuation_dataset", conf="high"):
