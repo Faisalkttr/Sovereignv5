@@ -5,6 +5,8 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
+from sovereign_policy import EXPECTATIONS as _EXP, POLICY_VERSION
+
 # ----------------------------------------------------------------------
 # Revenue-row resolution (tolerant of Yahoo/Morningstar label changes)
 # ----------------------------------------------------------------------
@@ -518,6 +520,8 @@ class SovereignExpectationsEngine:
 
         df_data.attrs["revenue_cadence"] = cadence
         df_data.attrs["market_cap_confidence"] = market_cap_confidence
+        # v3: this path applies TODAY'S share count to the whole price history (distorts dilution/buyback names)
+        df_data.attrs["market_cap_source"] = "own_current_shares" if market_cap_confidence == "high" else "own_single_point"
         return df_data
 
     # ------------------------------------------------------------------
@@ -545,7 +549,12 @@ class SovereignExpectationsEngine:
 
             val = self._parse_estimate_number(df_clean.loc[selected_idx, avg_col])
             if not np.isnan(val) and val > 0:
-                return {"forward_revenue": val, "source": f"Yahoo analyst estimate row: {selected_idx}"}
+                def _col(*names):
+                    c = next((c for c in df_clean.columns if any(n == c.replace(" ", "") for n in names)), None)
+                    return self._parse_estimate_number(df_clean.loc[selected_idx, c]) if c else np.nan
+                return {"forward_revenue": val, "source": f"Yahoo analyst estimate row: {selected_idx}",
+                        "low": _col("low"), "high": _col("high"),
+                        "n_analysts": _col("numberofanalysts", "analysts")}
 
         return {"forward_revenue": np.nan, "source": "No automated analyst revenue estimate available"}
 
@@ -613,8 +622,9 @@ class SovereignExpectationsEngine:
     # Execution
     # ------------------------------------------------------------------
 
-    def execute(self, df_data: pd.DataFrame = None) -> dict:
+    def execute_v21(self, df_data: pd.DataFrame = None) -> dict:
         """
+        REFERENCE ONLY (v2.1 logic, unchanged): kept so results can be compared with v3.0.
         Runs the complete forward calculations.
         If df_data is passed, it extracts metrics contextually.
         If df_data is None, it triggers standalone data hydration.
@@ -761,5 +771,259 @@ class SovereignExpectationsEngine:
             "Valuation Anchor Confidence": anchor_confidence,
             "Valuation Anchor Observation Count": int(len(ps_series)),
             "Revenue Data Cadence": df_data.attrs.get("revenue_cadence", "unknown"),
+        }
+        return self.metrics
+
+    # ------------------------------------------------------------------
+    # v3.0: fixed-horizon reverse-revenue model
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def shared_frame(val_df, report_freq=""):
+        """
+        Adopts the Valuation Engine's point-in-time-style dataset (historical share counts, FX handling,
+        reporting lag) instead of re-deriving market cap from today's share count. Returns a frame with
+        Market_Cap / Revenue_TTM / PS_Ratio, or None if the dataset lacks usable revenue (e.g. EV-based
+        sectors), in which case the engine falls back to its own reconstruction and says so.
+        """
+        if val_df is None or getattr(val_df, "empty", True):
+            return None
+        if "Market_Cap" not in val_df.columns or "Revenue_TTM" not in val_df.columns:
+            return None
+        df = val_df[["Market_Cap", "Revenue_TTM"]].copy()
+        df = df[(df["Revenue_TTM"] > 0) & (df["Market_Cap"] > 0)].dropna()
+        if df.empty:
+            return None
+        df["PS_Ratio"] = df["Market_Cap"] / df["Revenue_TTM"]
+        notes = " ".join(val_df.attrs.get("data_quality_notes", []) or []).lower()
+        df.attrs["revenue_cadence"] = "quarterly" if "quarter" in str(report_freq).lower() else "annual"
+        df.attrs["market_cap_confidence"] = "low" if "single current share count" in notes else "high"
+        df.attrs["market_cap_source"] = "shared_valuation_dataset"
+        df.attrs["share_count_note"] = ("constant current share count in shared dataset"
+                                        if "single current share count" in notes
+                                        else "historical share series (shared dataset)")
+        return df
+
+    @staticmethod
+    def faded_cagr(first_year_growth, long_run_growth, horizon):
+        """CAGR over `horizon` years when annual growth fades linearly from the first-year rate to the long-run rate."""
+        if first_year_growth is None or np.isnan(first_year_growth) or horizon < 1:
+            return np.nan
+        if horizon == 1:
+            return float(first_year_growth)
+        growths = [first_year_growth + (long_run_growth - first_year_growth) * t / (horizon - 1)
+                   for t in range(horizon)]
+        total = float(np.prod([max(1 + g, 1e-9) for g in growths]))
+        return total ** (1.0 / horizon) - 1.0
+
+    def historical_growth_stats(self, df_data: pd.DataFrame) -> dict:
+        """Realised YoY revenue growth: median, volatility and count (observed, not assumed)."""
+        revenue = df_data["Revenue_TTM"].replace([np.inf, -np.inf], np.nan).dropna()
+        revenue = revenue[~revenue.index.duplicated(keep="last")].sort_index()
+        revenue = revenue[revenue != revenue.shift(1)].dropna()
+        yoy = []
+        for d in revenue.index:
+            prior = revenue[revenue.index <= d - pd.DateOffset(years=1)]
+            if not prior.empty and prior.iloc[-1] > 0:
+                yoy.append(float(revenue[d] / prior.iloc[-1] - 1))
+        n = len(yoy)
+        need = _EXP["min_growth_observations"]
+        return {"median_yoy": float(np.median(yoy)) if n >= 2 else np.nan,
+                "std_yoy": float(np.std(yoy, ddof=0)) if n >= need else np.nan, "n": n}
+
+    @staticmethod
+    def _label(value, bands):
+        for floor, label in bands:
+            if value >= floor:
+                return label
+        return bands[-1][1]
+
+    def execute(self, df_data: pd.DataFrame = None, terminal_ps: float = None,
+                horizon_years: int = None, long_run_growth: float = None) -> dict:
+        """
+        Expectations Engine v3.0.
+
+        Question: what revenue growth must the business deliver over a fixed horizon to justify today's
+        market cap at an EXPLICIT terminal P/S, and is that plausible?
+          A. Required revenue = market cap / terminal P/S  (terminal P/S defaults to the historical
+             median as one visible reference, or pass `terminal_ps`)
+          B. Execution gap = required CAGR over H years - expected CAGR over H years (scenario-based)
+          C. Feasibility vs realised growth, and forecast uncertainty
+        Burden 0-100 (0 low, 100 extreme) = 45% gap vs expected + 30% required vs historical growth
+        + 25% uncertainty. Weights/thresholds are uncalibrated policy (sovereign_policy.EXPECTATIONS).
+        Not used: historical P/S percentile, forward-P/S-vs-target, core/tactical status. A missing
+        forecast is missing evidence, never zero growth.
+        """
+        H = int(horizon_years or _EXP["horizon_years"])
+        g_lr = _EXP["long_run_growth"] if long_run_growth is None else long_run_growth
+        if df_data is None:
+            df_data = self.hydrate_standalone_data()
+        if "Revenue_TTM" not in df_data.columns or "Market_Cap" not in df_data.columns:
+            raise ValueError(f"{self.ticker}: df_data must contain 'Revenue_TTM' and 'Market_Cap' columns.")
+
+        ps_series = (df_data["PS_Ratio"] if "PS_Ratio" in df_data.columns
+                     else df_data["Market_Cap"] / df_data["Revenue_TTM"]).replace([np.inf, -np.inf], np.nan).dropna()
+        current_revenue = float(df_data["Revenue_TTM"].iloc[-1])
+        current_market_cap = float(df_data["Market_Cap"].iloc[-1])
+        if current_revenue <= 0:
+            raise ValueError(f"{self.ticker}: Current TTM revenue is non-positive ({current_revenue}).")
+        if current_market_cap <= 0 or np.isnan(current_market_cap):
+            raise ValueError(f"{self.ticker}: Current market cap is missing or non-positive.")
+        current_ps = current_market_cap / current_revenue
+
+        mc_source = df_data.attrs.get("market_cap_source", "unknown")
+        mc_conf = df_data.attrs.get("market_cap_confidence", "unknown")
+        anchor_ok = len(ps_series) >= self.MIN_VALID_PS_OBSERVATIONS and mc_conf != "low"
+
+        median_ps = float(ps_series.median()) if not ps_series.empty else np.nan
+        p25 = float(ps_series.quantile(0.25)) if not ps_series.empty else np.nan
+        p75 = float(ps_series.quantile(0.75)) if not ps_series.empty else np.nan
+        p90 = float(ps_series.quantile(0.90)) if not ps_series.empty else np.nan
+
+        # --- A. Market-implied revenue requirement (explicit terminal multiple) ---
+        if terminal_ps is not None and terminal_ps > 0:
+            terminal, terminal_label = float(terminal_ps), "User-specified terminal P/S"
+        else:
+            terminal, terminal_label = median_ps, "Historical median P/S (reference terminal multiple)"
+
+        def req_cagr(t_ps):
+            if not t_ps or np.isnan(t_ps) or t_ps <= 0:
+                return np.nan
+            return float(((current_market_cap / t_ps) / current_revenue) ** (1.0 / H) - 1.0)
+
+        required_revenue = float(current_market_cap / terminal) if terminal and terminal > 0 else np.nan
+        required_total_growth = required_revenue / current_revenue - 1 if not np.isnan(required_revenue) else np.nan
+        required_cagr = req_cagr(terminal)
+
+        # --- forward scenarios (analyst range, else realised trend; never silently zero) ---
+        hist = self.historical_growth_stats(df_data)
+        sigma = hist["std_yoy"]
+        clip = lambda g: float(np.clip(g, *self.GROWTH_CLIP_BOUNDS))
+        analyst = self.fetch_analyst_revenue_estimate()
+        g_cons = g_base = g_opt = np.nan
+        n_analysts = np.nan
+        if not np.isnan(analyst["forward_revenue"]):
+            g_base = clip(analyst["forward_revenue"] / current_revenue - 1)
+            lo, hi = analyst.get("low", np.nan), analyst.get("high", np.nan)
+            g_cons = clip(lo / current_revenue - 1) if lo == lo and lo > 0 else (g_base - sigma if sigma == sigma else np.nan)
+            g_opt = clip(hi / current_revenue - 1) if hi == hi and hi > 0 else (g_base + sigma if sigma == sigma else np.nan)
+            n_analysts = analyst.get("n_analysts", np.nan)
+            forward_source = f"Analyst range -> {analyst['source']}"
+            forward_conf = "High" if (n_analysts == n_analysts and n_analysts >= 3) else "Moderate"
+        else:
+            h = self.estimate_historical_revenue_growth(df_data)
+            if not np.isnan(h["growth_estimate"]):
+                g_base = float(h["growth_estimate"])
+                g_cons = clip(g_base - sigma) if sigma == sigma else np.nan
+                g_opt = clip(g_base + sigma) if sigma == sigma else np.nan
+                forward_source = f"Historical trend (no analyst estimate) -> {h['source']}"
+                forward_conf = "Low"
+            else:
+                forward_source = "NO_FORWARD_EVIDENCE (no analyst estimate and no usable realised trend)"
+                forward_conf = "None"
+
+        exp_base = self.faded_cagr(g_base, g_lr, H)
+        exp_cons = self.faded_cagr(g_cons, g_lr, H)
+        exp_opt = self.faded_cagr(g_opt, g_lr, H)
+
+        def gap(exp):
+            return required_cagr - exp if required_cagr == required_cagr and exp == exp else np.nan
+
+        gap_base, gap_cons, gap_opt = gap(exp_base), gap(exp_cons), gap(exp_opt)
+        hist_gap = required_cagr - hist["median_yoy"] if required_cagr == required_cagr and hist["median_yoy"] == hist["median_yoy"] else np.nan
+
+        # --- scoring: three components, each 0-100 burden; missing components are excluded and cut confidence ---
+        W = _EXP["weights"]
+        ramp = lambda x, full: float(min(max(x, 0.0) / full, 1.0) * 100) if x == x else np.nan
+        c_expected = ramp(gap_base, _EXP["gap_full_score"])
+        c_history = ramp(hist_gap, _EXP["gap_full_score"])
+        unc_parts = [v for v in (ramp(gap_cons, _EXP["conservative_gap_full_score"]),
+                                 ramp(sigma, _EXP["volatility_full_score"])) if v == v]
+        c_uncert = float(np.mean(unc_parts)) if unc_parts else np.nan
+        comps = {"vs_expected": c_expected, "vs_history": c_history, "uncertainty": c_uncert}
+        avail = {k: v for k, v in comps.items() if v == v}
+        avail_w = sum(W[k] for k in avail)
+        burden = sum(v * W[k] for k, v in avail.items()) / avail_w if avail_w else np.nan
+
+        # --- confidence (evidence), separate from the score ---
+        level = self._label(avail_w, _EXP["confidence_bands"])
+        order = ["Insufficient", "Low", "Moderate", "High"]
+        notes = []
+        if forward_conf == "None":
+            level = "Insufficient"
+            notes.append("no forward evidence")
+        if mc_source in ("own_current_shares", "own_single_point") or mc_conf == "low":
+            level = order[max(order.index(level) - 1, 0)]
+            notes.append("market cap rebuilt with current share count (not shared point-in-time dataset)")
+        if not anchor_ok:
+            notes.append("short or low-confidence P/S history behind the terminal multiple")
+        if forward_conf == "Low":
+            level = order[min(order.index(level), order.index("Moderate"))]   # fallback forecast caps confidence
+            notes.append("forecast is a realised-trend fallback, not an analyst estimate")
+        if np.isnan(terminal):
+            level = "Insufficient"
+            notes.append("no terminal multiple")
+        if level == "Insufficient":
+            burden = np.nan
+
+        status = ("⚪ Insufficient Evidence" if burden != burden
+                  else self._label(burden, _EXP["classification_thresholds"]))
+
+        # --- deployment cap (preserved v2.1 tiers, uncalibrated) ---
+        cap, cap_reasons = np.nan, []
+        if burden == burden:
+            for floor, c in _EXP["caps"]:
+                if burden >= floor:
+                    cap, cap_reasons = c, [f"Burden {burden:.0f} >= {floor}"]
+                    break
+        else:
+            cap, cap_reasons = _EXP["insufficient_cap"], ["Insufficient expectations evidence"]
+
+        # --- constant-market-cap revenue catch-up horizon (a scenario, not a forecast) ---
+        if np.isnan(required_revenue):
+            catch_status, catch_years = "UNAVAILABLE", np.nan
+        elif required_revenue <= current_revenue:
+            catch_status, catch_years = "ALREADY_NORMALISED", 0.0
+        elif g_base != g_base:
+            catch_status, catch_years = "UNAVAILABLE", np.nan
+        elif g_base <= 0:
+            catch_status, catch_years = "NO_POSITIVE_CATCHUP", np.nan
+        else:
+            catch_status = "OK"
+            catch_years = float(np.log(required_revenue / current_revenue) / np.log(1 + g_base))
+
+        forward_revenue = current_revenue * (1 + g_base) if g_base == g_base else np.nan
+        self.metrics = {
+            "Model Version": "v3.0", "Policy Version": POLICY_VERSION,
+            "Current Revenue TTM": current_revenue, "Current Market Cap": current_market_cap,
+            "Current P/S": current_ps,
+            "Historical Median P/S": median_ps, "Historical 75th Percentile P/S": p75,
+            "Historical 90th Percentile P/S": p90, "Historical 25th Percentile P/S": p25,
+            "Target Multiple Value": terminal, "Target Multiple Label": terminal_label,
+            "Horizon Years": H, "Long-Run Growth Assumption": g_lr,
+            "Required Revenue to Support Market Cap": required_revenue,
+            "Required Revenue Growth": required_total_growth,
+            "Required Revenue CAGR": required_cagr,
+            "Required CAGR @ P25 Terminal": req_cagr(p25), "Required CAGR @ Median Terminal": req_cagr(median_ps),
+            "Required CAGR @ P75 Terminal": req_cagr(p75),
+            "First-Year Growth Conservative": g_cons, "First-Year Growth Base": g_base, "First-Year Growth Optimistic": g_opt,
+            "Forward Revenue Growth Estimate": g_base, "Forward Revenue Estimate": forward_revenue,
+            "Expected CAGR Conservative": exp_cons, "Expected CAGR Base": exp_base, "Expected CAGR Optimistic": exp_opt,
+            "Execution Gap Base": gap_base, "Execution Gap Conservative": gap_cons, "Execution Gap Optimistic": gap_opt,
+            "Historical Median YoY Growth": hist["median_yoy"], "Historical Growth Volatility": sigma,
+            "Historical Growth Observations": hist["n"], "Required vs Historical Gap": hist_gap,
+            "Component Vs Expected": c_expected, "Component Vs History": c_history, "Component Uncertainty": c_uncert,
+            "Expectations Burden Score": burden, "Expectations Classification": status,
+            "Expectations Confidence": level, "Confidence Notes": notes, "Evidence Weight Available": avail_w,
+            "Expectations Cap": cap, "Expectations Cap Reasons": cap_reasons,
+            "Constant-Market-Cap Revenue Catch-Up Horizon (Years)": catch_years,
+            "Catch-Up Status": catch_status,
+            "Forward Confidence": forward_conf, "Forward Source Pipeline": forward_source,
+            "Analyst Count": n_analysts,
+            "Market Cap Source": mc_source,
+            "Valuation Anchor Confidence": "high" if anchor_ok else "low",
+            "Valuation Anchor Observation Count": int(len(ps_series)),
+            "Revenue Data Cadence": df_data.attrs.get("revenue_cadence", "unknown"),
+            "Core Status Used In Calculation": False,
         }
         return self.metrics

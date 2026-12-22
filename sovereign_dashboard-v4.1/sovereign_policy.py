@@ -1,0 +1,84 @@
+"""
+Sovereign policy constants (centralised, versioned).
+
+Every number here is a STATED POLICY CHOICE. None has been backtested or
+optimised; do not describe them as such. Groups are separate so each can be
+sensitivity-tested without touching any financial calculation.
+
+Bump POLICY_VERSION whenever a value changes, so results can be tied to the
+policy that produced them.
+"""
+import numpy as np
+
+POLICY_VERSION = "2026.12-v5.0"
+
+# 1. Statistical classification thresholds (Valuation Engine)
+STATISTICAL = {
+    "min_daily_observations": 30,
+    "deep_value_percentile": 10,
+    "pressure_percentile": 95,
+    "premium_percentile": 80,
+    "min_consensus_votes": 2,
+}
+
+# 2. Data-confidence requirements
+DATA_CONFIDENCE = {
+    # (minimum independent reporting periods, label)
+    "history_bands": [(16, "High"), (10, "Moderate"), (6, "Low"), (-np.inf, "Insufficient")],
+    "low_confidence_factor": 0.75,
+}
+
+# 3. Deployment caps / multipliers for states outside the v4.2.1 matrix
+DEPLOYMENT_CAPS = {
+    "conflict_factor": 0.50,
+    "insufficient_mult_core": 0.25,
+    "insufficient_mult_tactical": 0.0,
+}
+
+# 4. Fundamental cross-check
+FUNDAMENTAL_CHECK = {
+    "min_points": 3,
+    "margin_drop": 0.05,
+    "deteriorating_points": 2,
+}
+
+# 5. Core eligibility (applied in Home.py)
+# core_floor_eligible = structural_core AND quality_verified AND quality score >= min_quality_score
+CORE_ELIGIBILITY = {
+    "min_quality_score": 50,
+    "verified_confidence": ("High", "Moderate"),
+}
+
+# 6. Macro normalisation (applied in Home.py)
+# Assumes the Macro Engine's governed_target is a PORTFOLIO DEPLOYMENT FRACTION (0-1). If it is
+# really a target risk exposure, this conversion must be reconsidered.
+#   macro_multiplier = min(cap, governed_target / full_pace_target)
+MACRO = {
+    "full_pace_target": 0.80,   # governed_target that means 100% of the normal deployment pace
+    "max_multiplier": 1.00,     # favourable macro restores full pace but never creates extra deployment
+}
+
+HISTORY_INTEGRITY = "ESTIMATED_45D_LAG"   # reconstructed valuation history, not point-in-time filings
+
+# 7. Expectations Engine v3.0 (fixed-horizon reverse-revenue model)
+# Burden 0 = low expectations burden, 100 = extreme. Thresholds are UNCALIBRATED: the burden's
+# distribution differs from v2.1, so the old classification/cap cut-offs are carried over only provisionally.
+EXPECTATIONS = {
+    "horizon_years": 5,
+    "long_run_growth": 0.03,          # annual growth that scenario growth fades toward by the horizon end
+    "weights": {"vs_expected": 0.45, "vs_history": 0.30, "uncertainty": 0.25},
+    "gap_full_score": 0.15,           # required-minus-expected CAGR (or minus historical) that scores 100
+    "conservative_gap_full_score": 0.20,
+    "volatility_full_score": 0.20,    # std-dev of YoY revenue growth that scores 100
+    "min_growth_observations": 3,
+    "classification_thresholds": [(75, "🔴 Priced-for-Perfection Risk"), (55, "🟠 High Execution Burden"),
+                                  (35, "🟡 Execution-Dependent Premium"), (-np.inf, "✅ Forward Expectations Manageable")],
+    "confidence_bands": [(0.90, "High"), (0.70, "Moderate"), (0.50, "Low"), (-np.inf, "Insufficient")],
+    "caps": [(75, 0.50), (55, 0.75)],  # burden >= x -> multiplier ceiling (preserved from v2.1, uncalibrated)
+    "insufficient_cap": 0.50,
+}
+
+# 8. Final deployment (applied in Home.py after every engine cap and the macro multiplier)
+DEPLOYMENT = {
+    "max_final_multiplier": 1.50,   # no combination of valuation x macro may exceed the valuation matrix maximum
+}

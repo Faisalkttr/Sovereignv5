@@ -25,7 +25,8 @@ def _patch(monkeypatch, fail=False):
             return pd.DataFrame()
 
         def execute(self, df=None):
-            return {"Expectations Classification": "🟡", "Expectations Burden Score": 40.0}
+            return {"Expectations Classification": "🟡", "Expectations Burden Score": 40.0,
+                    **getattr(type(self), "extra", {})}
 
     monkeypatch.setattr(valuation_engine, "get_hardened_valuation_data", fake_val)
     monkeypatch.setattr(expectations_engine, "SovereignExpectationsEngine", FakeEngine)
@@ -44,7 +45,7 @@ def test_grid_scan_deployment_never_exceeds_target(monkeypatch):
     assert not at.exception
     metrics = {m.label: m.value for m in at.metric}
     target = float(metrics["Scanned target allocation"].replace(",", ""))
-    deployed = float(metrics["Suggested deployment"].replace(",", ""))
+    deployed = float(metrics["Pre-risk recommended deployment"].replace(",", ""))
     assert 0 < deployed <= target * 1.5 + 1  # multiplier can reach 1.5x, never the old ~6x blow-up
     assert target <= 100000 * 0.13 + 1  # INFRA is 13% of the portfolio
 
@@ -80,7 +81,7 @@ def test_home_recovers_from_stale_structural_grid_module(monkeypatch):
 
 def _deployed(at):
     m = {x.label: x.value for x in at.metric}
-    return float(m["Suggested deployment"].replace(",", ""))
+    return float(m["Pre-risk recommended deployment"].replace(",", ""))
 
 
 def test_quality_v2_cap_limits_home_deployment(monkeypatch):
@@ -122,8 +123,48 @@ def test_core_gate_and_macro_only_mode(monkeypatch):
         return _table_text(at)
 
     passing = run({"confidence_label": "High"})
-    failing = run({"confidence_label": "Low"})
+    unverified = run({"confidence_label": "Insufficient"})
+    below = run({"confidence_label": "High", "quality_score": 40.0})
     if any(t in passing for t in CORE_ELIGIBLE_TICKERS):
         assert "Deployment-eligible core" in passing
-        assert "not eligible" in failing and "Deployment-eligible core" not in failing
-    assert "Tactical" in passing
+        assert "QUALITY_UNVERIFIED" in unverified and "Deployment-eligible core" not in unverified
+        assert "QUALITY_BELOW_GATE" in below
+    assert "Tactical" in passing and "ESTIMATED_45D_LAG" in passing
+
+
+def test_expectations_cap_limits_home_deployment(monkeypatch):
+    import streamlit as st
+    _patch(monkeypatch)
+
+    def run(extra):
+        st.cache_resource.clear()
+        monkeypatch.setattr(expectations_engine.SovereignExpectationsEngine, "extra", extra, raising=False)
+        at = AppTest.from_file(HOME, default_timeout=120).run()
+        at.multiselect(key="grid_sections").set_value(["INFRA"]).run()
+        at.button(key="grid_run").click().run()
+        assert not at.exception, [e.value for e in at.exception]
+        return _deployed(at)
+
+    assert run({"Expectations Cap": 0.0, "Expectations Confidence": "Insufficient"}) == 0.0
+    assert run({}) > 0
+
+
+def test_macro_core_floor_requires_eligibility_and_final_cap(monkeypatch):
+    """A structural-core name that is QUALITY_UNVERIFIED must not keep the 0.5x macro floor."""
+    import streamlit as st
+    from structural_grid import CORE_ELIGIBLE_TICKERS
+    _patch(monkeypatch)
+    base = {"classification": "x", "quality_score": 80.0}
+
+    def run(extra):
+        st.cache_resource.clear()
+        monkeypatch.setattr(quality_engine, "compute_quality_score", lambda t, m: {**base, **extra})
+        at = AppTest.from_file(HOME, default_timeout=120).run()
+        at.multiselect(key="grid_sections").set_value(["INFRA"]).run()
+        at.button(key="grid_run").click().run()
+        assert not at.exception, [e.value for e in at.exception]
+        return _deployed(at)
+
+    eligible = run({"confidence_label": "High"})
+    unverified = run({"confidence_label": "Insufficient"})
+    assert unverified <= eligible

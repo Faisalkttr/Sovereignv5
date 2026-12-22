@@ -8,7 +8,7 @@ manual 0-100 inputs).
 TWO WAYS TO USE IT
   1. Structural Grid Scan -- scoped to the tickers in your allocation grid
      (structural_grid.py). Sizing uses each ticker's real structural target
-     weight, so "Suggested $ Deployment" reflects your actual portfolio plan.
+     weight, so "Pre-Portfolio-Risk $ Recommendation" reflects your actual portfolio plan.
   2. Ad-Hoc Ticker Scan -- run the exact same three engines + blended
      Conviction Score on ANY ticker, including ones outside your current
      universe. No structural weight exists for these, so sizing is optional
@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engines.expectations_engine import SovereignExpectationsEngine
 from engines import valuation_engine
 from engines import quality_engine
+from sovereign_policy import CORE_ELIGIBILITY, DEPLOYMENT, MACRO, POLICY_VERSION
 import importlib
 
 import structural_grid as _sg
@@ -76,7 +77,7 @@ total_portfolio_value = st.sidebar.number_input(
 )
 
 st.sidebar.header("🌐 Macro Regime")
-MACRO_FULL_PACE_TARGET = 0.80   # Macro governed target treated as 1.0x deployment pace (Expansion/High policy row)
+MACRO_FULL_PACE_TARGET = MACRO["full_pace_target"]   # governed target treated as 1.0x pace (see sovereign_policy.py)
 regime_owner = st.sidebar.radio(
     "Who applies the macro regime?",
     options=["Macro Engine only (recommended)", "Legacy: valuation tiers x macro overlay"],
@@ -90,9 +91,10 @@ _use_macro_auto = False
 _auto = 1.0
 if _macro_reading and _macro_reading.get("allocation_target"):
     if macro_only:
-        _auto = min(max(_macro_reading["governed_target"] / MACRO_FULL_PACE_TARGET, 0.0), 1.0)
+        _auto = min(max(_macro_reading["governed_target"] / MACRO_FULL_PACE_TARGET, 0.0), MACRO["max_multiplier"])
         _auto_help = (f"Governed target / {MACRO_FULL_PACE_TARGET:.2f} (Expansion/High policy target), capped at 1.0. "
-                      "Includes every governor haircut. The 0.80 reference is a policy choice.")
+                      "Includes every governor haircut. Assumes governed_target is a portfolio DEPLOYMENT FRACTION; "
+                      "the 0.80 reference and the 1.0x cap are policy choices (sovereign_policy.py).")
     else:
         _auto = min(max(_macro_reading["governed_target"] / _macro_reading["allocation_target"], 0.0), 2.0)
         _auto_help = "Legacy: governed target / policy target (only reflects governor haircuts)."
@@ -101,8 +103,8 @@ if _macro_reading and _macro_reading.get("allocation_target"):
         help=f"{_auto_help} {_macro_reading.get('note', '')}",
     )
 macro_multiplier = st.sidebar.slider(
-    "Macro regime multiplier", min_value=0.0, max_value=2.0,
-    value=float(round(_auto / 0.05) * 0.05) if _use_macro_auto else 1.0, step=0.05,
+    "Macro regime multiplier", min_value=0.0, max_value=(MACRO["max_multiplier"] if macro_only else 2.0),
+    value=float(min(round(_auto / 0.05) * 0.05, MACRO["max_multiplier"] if macro_only else 2.0)) if _use_macro_auto else 1.0, step=0.05,
     disabled=_use_macro_auto,
     help="Scales every suggested deployment. Read it off the Macro Engine page, or enter it here. "
          "1.0 = neutral / no macro adjustment.",
@@ -137,8 +139,8 @@ floors_cfg = {"crunch": core_crunch_floor, "transition": core_transition_floor, 
 # ----------------------------------------------------------------------
 
 # Core eligibility gate policy (unvalidated): a structural-core name keeps valuation floors only if
-CORE_MIN_QUALITY_SCORE = 50
-CORE_OK_CONFIDENCE = ("High", "Moderate")
+CORE_MIN_QUALITY_SCORE = CORE_ELIGIBILITY["min_quality_score"]
+CORE_OK_CONFIDENCE = CORE_ELIGIBILITY["verified_confidence"]
 
 # Success-only cache. st.cache_data would also cache a failed fetch (rate limit, timeout) for the
 # whole TTL, so one bad Yahoo response would stick a ticker at "N/A" for 30 minutes. Here a result
@@ -212,7 +214,12 @@ def _compute_engine_metrics(
         "Valuation Confidence": "N/A",
         "Valuation Signal": "N/A",
         "Core Eligibility": "N/A",
+        "Quality Verified": "N/A",
+        "Core Floor Eligible": "N/A",
+        "History Integrity": "N/A",
         "Expectations Burden": np.nan,
+        "Expectations Confidence": "N/A",
+        "Expectations Cap": np.nan,
         "Quality Score": np.nan,
         "Quality Confidence": "N/A",
         "Quality Cap": np.nan,
@@ -221,13 +228,27 @@ def _compute_engine_metrics(
         "Notes": "",
     }
 
-    # --- Expectations Engine ---
+    # --- Expectations Engine (v3: fixed-horizon reverse-revenue model; core status is NOT an input) ---
     try:
         engine = SovereignExpectationsEngine(ticker, is_core=is_core)
-        exp_df = engine.hydrate_standalone_data()
+        # Prefer the Valuation Engine's dataset (historical share counts, FX, reporting lag) so both
+        # engines see one market-cap history; fall back to the engine's own reconstruction.
+        exp_df = None
+        try:
+            _vdf, _verr, _vfreq, _vfx = valuation_engine.get_hardened_valuation_data(ticker, lookback_years)
+            if not _verr and _vdf is not None:
+                _shared = getattr(SovereignExpectationsEngine, "shared_frame", None)
+                exp_df = _shared(_vdf, _vfreq) if _shared else None
+        except Exception:
+            exp_df = None
+        if exp_df is None:
+            exp_df = engine.hydrate_standalone_data()
         metrics = engine.execute(exp_df)
         row["Expectations Status"] = metrics["Expectations Classification"]
         row["Expectations Burden"] = metrics["Expectations Burden Score"]
+        row["Expectations Confidence"] = metrics.get("Expectations Confidence", "N/A")
+        _ecap = metrics.get("Expectations Cap")
+        row["Expectations Cap"] = np.nan if _ecap is None else _ecap
     except Exception as e:
         row["Notes"] = (row["Notes"] + " | " if row["Notes"] else "") + f"Expectations Engine exception: {e}"
 
@@ -249,20 +270,24 @@ def _compute_engine_metrics(
     except Exception as e:
         row["Notes"] = (row["Notes"] + " | " if row["Notes"] else "") + f"Quality Engine exception: {e}"
 
-    # --- Core eligibility gate (structural core -> deployment-eligible core) ---
-    # Valuation core floors are an investment-policy privilege: a structural-core name keeps
-    # them only while its Quality read supports it. Otherwise valuation treats it as tactical.
+    # --- Core eligibility gate ---
+    # structural_core is preserved as-is (row["Core"]); floor eligibility is separate:
+    #   core_floor_eligible = structural_core AND quality_verified AND quality score >= minimum
+    # Missing/insufficient Quality data is QUALITY_UNVERIFIED (not "tactical"): the name keeps its
+    # structural allocation but loses preferential core-floor treatment until Quality can be verified.
     q_score_now = row["Quality Score"]
+    quality_verified = (not np.isnan(q_score_now)) and row["Quality Confidence"] in CORE_OK_CONFIDENCE
+    row["Quality Verified"] = "Yes" if quality_verified else "No"
     if not is_core:
         row["Core Eligibility"] = "Tactical"
-        core_for_valuation = False
-    elif (not np.isnan(q_score_now) and q_score_now >= CORE_MIN_QUALITY_SCORE
-          and row["Quality Confidence"] in CORE_OK_CONFIDENCE):
-        row["Core Eligibility"] = "Deployment-eligible core"
-        core_for_valuation = True
+    elif not quality_verified:
+        row["Core Eligibility"] = "QUALITY_UNVERIFIED"
+    elif q_score_now < CORE_MIN_QUALITY_SCORE:
+        row["Core Eligibility"] = "QUALITY_BELOW_GATE"
     else:
-        row["Core Eligibility"] = "Structural core (not eligible: quality/data gate)"
-        core_for_valuation = False
+        row["Core Eligibility"] = "Deployment-eligible core"
+    core_for_valuation = row["Core Eligibility"] == "Deployment-eligible core"
+    row["Core Floor Eligible"] = "Yes" if core_for_valuation else "No"
 
     # --- Valuation Engine (v5 consensus) ---
     try:
@@ -274,17 +299,20 @@ def _compute_engine_metrics(
             current_ps = ps.iloc[-1]
             probe = valuation_engine.valuation_decision(
                 ps, current_ps, core_for_valuation, z_threshold, valuation_regime_mode,
-                dict(floors_cfg), report_freq=report_freq)
+                dict(floors_cfg), report_freq=report_freq, fx_note=fx_note,
+                data_quality_notes=df_data.attrs.get("data_quality_notes"))
             fundamentals = None
             if probe["signal"] == "DEEP_VALUE":   # extra Yahoo fetch only where it can change the outcome
                 fundamentals = valuation_engine.get_fundamental_cross_check(ticker)
             dec = valuation_engine.valuation_decision(
                 ps, current_ps, core_for_valuation, z_threshold, valuation_regime_mode,
-                dict(floors_cfg), report_freq=report_freq, fundamentals=fundamentals)
+                dict(floors_cfg), report_freq=report_freq, fundamentals=fundamentals, fx_note=fx_note,
+                data_quality_notes=df_data.attrs.get("data_quality_notes"))
             row["Valuation Status"] = dec["status"]
             row["Valuation Multiplier"] = dec["multiplier"]
             row["Valuation Confidence"] = dec["confidence_label"]
             row["Valuation Signal"] = dec["signal"]
+            row["History Integrity"] = dec["history_integrity"]
             if dec["signal"] == "INSUFFICIENT_VALUATION_HISTORY":
                 row["Notes"] = (row["Notes"] + " | " if row["Notes"] else "") + dec["reasons"][0]
     except Exception as e:
@@ -314,7 +342,12 @@ def _compute_engine_metrics(
         # shouldn't get full-size deployment just because the Valuation
         # Engine alone says "Value Zone".
         effective_mult = val_mult if not np.isnan(val_mult) else 0.0
-        if not np.isnan(burden):
+        # Expectations v3 supplies its own cap (burden tiers + insufficient-evidence cap); legacy tiers
+        # only apply when the engine result carries no cap (e.g. a stubbed/older engine).
+        e_cap = row["Expectations Cap"]
+        if not np.isnan(e_cap):
+            effective_mult = min(effective_mult, e_cap)
+        elif not np.isnan(burden):
             if burden >= 75:
                 effective_mult = min(effective_mult, 0.50)
             elif burden >= 55:
@@ -350,9 +383,11 @@ def scan_ticker(ticker: str, is_core: bool) -> dict:
     ))
     effective_mult = row.pop("_effective_mult_premacro", None)
     if effective_mult is not None:
-        row["Deployment Multiplier"] = effective_mult * (
-            macro_multiplier if not is_core else max(macro_multiplier, 0.5)
-        )
+        # The macro floor for core names is a core privilege like the valuation floors, so it follows
+        # core-floor ELIGIBILITY (quality-verified), not the structural-core flag.
+        floor_ok = row.get("Core Floor Eligible") == "Yes"
+        raw = effective_mult * (macro_multiplier if not floor_ok else max(macro_multiplier, 0.5))
+        row["Deployment Multiplier"] = min(raw, DEPLOYMENT["max_final_multiplier"])
     else:
         row["Deployment Multiplier"] = np.nan
     return row
@@ -374,11 +409,19 @@ def format_results(df: pd.DataFrame) -> pd.DataFrame:
         lambda x: f"{x:.1f}" if pd.notna(x) else "-")
     display_df["Conviction Score"] = display_df["Conviction Score"].map(
         lambda x: f"{x:.1f}" if pd.notna(x) else "-")
-    if "Suggested $ Deployment" in display_df.columns:
-        display_df["Suggested $ Deployment"] = display_df["Suggested $ Deployment"].map(
+    if "Pre-Portfolio-Risk $ Recommendation" in display_df.columns:
+        display_df["Pre-Portfolio-Risk $ Recommendation"] = display_df["Pre-Portfolio-Risk $ Recommendation"].map(
             lambda x: f"{x:,.0f}" if pd.notna(x) else "-")
     return display_df
 
+
+PRE_RISK_NOTICE = (
+    "Dollar figures are **Pre-Portfolio-Risk Deployment Recommendations**, not final executable allocations: "
+    "the Portfolio Engine's concentration limits (position, layer, section, cash, correlation) do not feed "
+    f"these numbers. Policy version {POLICY_VERSION}; all thresholds are unbacktested policy choices. "
+    "Valuation history is reconstructed with an estimated 45-day reporting lag (ESTIMATED_45D_LAG), not "
+    "point-in-time filings."
+)
 
 BLEND_CAPTION = (
     "Conviction Score equal-weights three independent axes: Valuation richness (is now a good price, "
@@ -456,7 +499,7 @@ with tab_grid:
                 row["Structural Weight"] = info["target_weight"]
 
                 deployment_mult = row.pop("Deployment Multiplier")
-                row["Suggested $ Deployment"] = (
+                row["Pre-Portfolio-Risk $ Recommendation"] = (
                     info["target_weight"] * total_portfolio_value * deployment_mult
                     if pd.notna(deployment_mult) else np.nan
                 )
@@ -467,8 +510,8 @@ with tab_grid:
 
         results_df = pd.DataFrame(results).sort_values("Conviction Score", ascending=False, na_position="last")
         col_order = ["Ticker", "Section", "Layer", "Structural Weight", "Core", "Valuation Status",
-                     "Expectations Status", "Quality Status", "Valuation Multiplier", "Expectations Burden",
-                     "Quality Score", "Quality Confidence", "Valuation Confidence", "Core Eligibility", "Conviction Score", "Suggested $ Deployment", "Notes"]
+                     "Expectations Status", "Quality Status", "Valuation Multiplier", "Expectations Burden", "Expectations Confidence",
+                     "Quality Score", "Quality Confidence", "Valuation Confidence", "Core Eligibility", "History Integrity", "Conviction Score", "Pre-Portfolio-Risk $ Recommendation", "Notes"]
         results_df = results_df[col_order]
 
         st.session_state["last_grid_scan_tickers"] = results_df["Ticker"].tolist()
@@ -478,11 +521,12 @@ with tab_grid:
         st.download_button("⬇️ Download results (CSV)", results_df.to_csv(index=False).encode("utf-8"),
                            file_name="conviction_scan_grid.csv", mime="text/csv", key="dl_grid")
 
-        _deployed = results_df["Suggested $ Deployment"].sum()
+        st.warning(PRE_RISK_NOTICE)
+        _deployed = results_df["Pre-Portfolio-Risk $ Recommendation"].sum()
         _target = results_df["Structural Weight"].sum() * total_portfolio_value
         c1, c2, c3 = st.columns(3)
         c1.metric("Scanned target allocation", f"{_target:,.0f}")
-        c2.metric("Suggested deployment", f"{_deployed:,.0f}")
+        c2.metric("Pre-risk recommended deployment", f"{_deployed:,.0f}")
         c3.metric("Held back by engines", f"{max(_target - _deployed, 0):,.0f}")
 
         failed = results_df[results_df["Notes"] != ""]
@@ -491,7 +535,7 @@ with tab_grid:
                 st.dataframe(failed[["Ticker", "Notes"]], use_container_width=True, hide_index=True)
 
         st.caption(
-            BLEND_CAPTION + " Suggested $ Deployment = structural target weight x portfolio value x "
+            BLEND_CAPTION + " Pre-Portfolio-Risk $ Recommendation = structural target weight x portfolio value x "
             "valuation multiplier (capped further by high Expectations burden or low Quality) x macro overlay."
         )
         st.info(
@@ -569,10 +613,10 @@ with tab_adhoc:
                 deployment_mult = row.pop("Deployment Multiplier")
                 if size_it and pd.notna(deployment_mult):
                     row["Hypothetical Weight"] = hypothetical_weight_pct
-                    row["Suggested $ Deployment"] = hypothetical_weight_pct * total_portfolio_value * deployment_mult
+                    row["Pre-Portfolio-Risk $ Recommendation"] = hypothetical_weight_pct * total_portfolio_value * deployment_mult
                 else:
                     row["Hypothetical Weight"] = np.nan
-                    row["Suggested $ Deployment"] = np.nan
+                    row["Pre-Portfolio-Risk $ Recommendation"] = np.nan
 
                 results.append(row)
 
@@ -581,8 +625,8 @@ with tab_adhoc:
 
         results_df = pd.DataFrame(results).sort_values("Conviction Score", ascending=False, na_position="last")
         col_order = ["Ticker", "Core", "Valuation Status", "Expectations Status", "Quality Status",
-                     "Valuation Multiplier", "Expectations Burden", "Quality Score", "Quality Confidence", "Valuation Confidence", "Core Eligibility", "Conviction Score",
-                     "Hypothetical Weight", "Suggested $ Deployment", "Notes"]
+                     "Valuation Multiplier", "Expectations Burden", "Expectations Confidence", "Quality Score", "Quality Confidence", "Valuation Confidence", "Core Eligibility", "History Integrity", "Conviction Score",
+                     "Hypothetical Weight", "Pre-Portfolio-Risk $ Recommendation", "Notes"]
         results_df = results_df[col_order]
 
         st.subheader("🏆 Ranked Conviction Output (ad-hoc)")
@@ -597,7 +641,7 @@ with tab_adhoc:
 
         st.caption(
             BLEND_CAPTION + (
-                " Suggested $ Deployment = hypothetical weight x portfolio value x valuation multiplier "
+                " Pre-Portfolio-Risk $ Recommendation = hypothetical weight x portfolio value x valuation multiplier "
                 "(capped further by high Expectations burden or low Quality) x macro overlay -- purely "
                 "illustrative, not tied to any actual portfolio target."
                 if size_it else

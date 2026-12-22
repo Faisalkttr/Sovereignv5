@@ -112,3 +112,27 @@ def test_decision_reports_estimated_point_in_time_basis():
     s = series()
     d = ve.valuation_decision(s, s.iloc[-1], True, 2.0, MODES["expansion"], FLOORS)
     assert any("not actual filing dates" in r for r in d["reasons"])
+
+
+def test_history_meta_and_policy_module():
+    import sovereign_policy as sp
+    s = series()
+    d = ve.valuation_decision(s, s.iloc[-1], True, 2.0, MODES["expansion"], FLOORS, fx_note="USD->SAR fixed peg",
+                              data_quality_notes=["No historical share-count series was available; a single "
+                                                  "current share count was applied"])
+    m = d["history_meta"]
+    assert d["history_integrity"] == "ESTIMATED_45D_LAG" == m["history_integrity"]
+    assert m["reporting_lag_days"] == 45 and m["share_count_method"].startswith("CURRENT_SHARES_CONSTANT")
+    assert m["fx_assumption"] == "USD->SAR fixed peg" and m["policy_version"] == sp.POLICY_VERSION
+    assert ve.CONFLICT_FACTOR == sp.DEPLOYMENT_CAPS["conflict_factor"]
+
+
+def test_macro_policy_formula():
+    import sovereign_policy as sp
+    f = lambda g: min(sp.MACRO["max_multiplier"], g / sp.MACRO["full_pace_target"])
+    assert [round(f(g), 2) for g in (0.2, 0.4, 0.6, 0.8, 1.0)] == [0.25, 0.5, 0.75, 1.0, 1.0]
+
+
+def test_single_core_definition():
+    from structural_grid import CORE_ELIGIBLE_TICKERS
+    assert set(ve.DEFAULT_CORE) == set(CORE_ELIGIBLE_TICKERS)
