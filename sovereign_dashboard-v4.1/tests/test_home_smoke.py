@@ -168,3 +168,30 @@ def test_macro_core_floor_requires_eligibility_and_final_cap(monkeypatch):
     eligible = run({"confidence_label": "High"})
     unverified = run({"confidence_label": "Insufficient"})
     assert unverified <= eligible
+
+
+def _scan(monkeypatch, extra_exp=None, quality=None):
+    import streamlit as st
+    st.cache_resource.clear()
+    monkeypatch.setattr(expectations_engine.SovereignExpectationsEngine, "extra", extra_exp or {}, raising=False)
+    if quality == "fail":
+        monkeypatch.setattr(quality_engine, "get_quality_data", lambda t: (None, "Yahoo down"))
+    at = AppTest.from_file(HOME, default_timeout=120).run()
+    at.multiselect(key="grid_sections").set_value(["INFRA"]).run()
+    at.button(key="grid_run").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at, _deployed(at), _table_text(at)
+
+
+def test_missing_engine_is_consistent_in_score_and_dollars(monkeypatch):
+    _patch(monkeypatch)
+    _, full, text_full = _scan(monkeypatch)
+    assert "Incomplete engines" not in text_full
+
+    # Expectations missing: shown as 2 of 3, dollars limited to the policy ceiling (0.50x), never neutral-and-full
+    _, no_exp, text_exp = _scan(monkeypatch, extra_exp={"Expectations Burden Score": float("nan")})
+    assert "Incomplete engines: Expectations" in text_exp and 0 < no_exp <= full
+
+    # Quality fetch failed: 2 of 3 and zero dollars (policy ceiling 0.0), not a silent neutral 50
+    _, no_q, text_q = _scan(monkeypatch, quality="fail")
+    assert "Incomplete engines: Quality" in text_q and no_q == 0.0

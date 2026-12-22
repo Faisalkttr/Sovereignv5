@@ -253,6 +253,7 @@ def _compute_engine_metrics(
         "Expectations Cap": np.nan,
         "Quality Score": np.nan,
         "Quality Confidence": "N/A",
+        "Engines Complete": "0 of 3",
         "Quality Cap": np.nan,
         "Conviction Score": np.nan,
         "Deployment Multiplier": np.nan,
@@ -354,25 +355,33 @@ def _compute_engine_metrics(
     burden = row["Expectations Burden"]
     quality_score = row["Quality Score"]
 
+    # Engine completeness: which engines produced a USABLE result (not a failure, not "insufficient evidence").
+    val_ok = not np.isnan(val_mult) and row["Valuation Signal"] != "INSUFFICIENT_VALUATION_HISTORY"
+    exp_ok = not np.isnan(burden)
+    qual_ok = not np.isnan(quality_score) and row["Quality Confidence"] != "Insufficient"
+    missing = [n for n, ok in (("Valuation", val_ok), ("Expectations", exp_ok), ("Quality", qual_ok)) if not ok]
+    row["Engines Complete"] = f"{3 - len(missing)} of 3"
+    if missing:
+        row["Notes"] = (row["Notes"] + " | " if row["Notes"] else "") + "Incomplete engines: " + ", ".join(missing)
+
     have_any = not np.isnan(val_mult) or not np.isnan(burden) or not np.isnan(quality_score)
     if have_any:
-        val_component = min(max(val_mult, 0), 1.5) / 1.5 * 100 if not np.isnan(val_mult) else 50.0
-        exp_component = 100 - burden if not np.isnan(burden) else 50.0
-        qual_component = quality_score if not np.isnan(quality_score) else 50.0
+        # Conviction is the mean of the engines that DID report. (v4 filled a missing engine with a neutral 50,
+        # which let a missing engine look like an average one while the dollars treated it differently.)
+        parts = []
+        if val_ok:
+            parts.append(min(max(val_mult, 0), 1.5) / 1.5 * 100)
+        if exp_ok:
+            parts.append(100 - burden)
+        if qual_ok:
+            parts.append(quality_score)
+        row["Conviction Score"] = sum(parts) / len(parts) if parts else np.nan
 
-        # Equal-weighted three-way blend. Valuation and Expectations answer
-        # "is now a good time / price," Quality answers "is this a good
-        # business at all" -- independent axes, so no single engine should
-        # be able to carry a bad business to a high Conviction Score just
-        # because it looks statistically cheap or unpriced-for-perfection.
-        row["Conviction Score"] = (val_component + exp_component + qual_component) / 3
-
-        # Expectations and Quality both act as hard caps on deployment
-        # intensity, not just score inputs -- a cheap-looking multiple on a
-        # fragile business, or one still pricing in aggressive growth,
-        # shouldn't get full-size deployment just because the Valuation
-        # Engine alone says "Value Zone".
+        # Expectations and Quality both act as hard caps on deployment intensity, not just score inputs.
         effective_mult = val_mult if not np.isnan(val_mult) else 0.0
+        miss = DEPLOYMENT["missing_engine_caps"]
+        if not val_ok:
+            effective_mult = min(effective_mult, miss["valuation"])
         # Expectations v3 supplies its own cap (burden tiers + insufficient-evidence cap); legacy tiers
         # only apply when the engine result carries no cap (e.g. a stubbed/older engine).
         e_cap = row["Expectations Cap"]
@@ -383,6 +392,8 @@ def _compute_engine_metrics(
                 effective_mult = min(effective_mult, 0.50)
             elif burden >= 55:
                 effective_mult = min(effective_mult, 0.75)
+        else:
+            effective_mult = min(effective_mult, miss["expectations"])
         # Quality Engine v2 supplies its own cap (score tiers + data-confidence);
         # the most restrictive applies. Fall back to the v1 score tiers if absent.
         q_cap = row["Quality Cap"]
@@ -393,6 +404,8 @@ def _compute_engine_metrics(
                 effective_mult = min(effective_mult, 0.50)
             elif quality_score < 50:
                 effective_mult = min(effective_mult, 0.75)
+        else:
+            effective_mult = min(effective_mult, miss["quality"])
 
         # Stored pre-macro so the (uncached) caller can apply the macro
         # overlay without needing to rerun the engines above.
@@ -542,7 +555,7 @@ with tab_grid:
         results_df = pd.DataFrame(results).sort_values("Conviction Score", ascending=False, na_position="last")
         col_order = ["Ticker", "Section", "Layer", "Structural Weight", "Core", "Valuation Status",
                      "Expectations Status", "Quality Status", "Valuation Multiplier", "Expectations Burden", "Expectations Confidence",
-                     "Quality Score", "Quality Confidence", "Valuation Confidence", "Core Eligibility", "History Integrity", "Conviction Score", "Pre-Portfolio-Risk $ Recommendation", "Notes"]
+                     "Quality Score", "Quality Confidence", "Engines Complete", "Valuation Confidence", "Core Eligibility", "History Integrity", "Conviction Score", "Pre-Portfolio-Risk $ Recommendation", "Notes"]
         results_df = results_df[col_order]
 
         st.session_state["last_grid_scan_tickers"] = results_df["Ticker"].tolist()
@@ -656,7 +669,7 @@ with tab_adhoc:
 
         results_df = pd.DataFrame(results).sort_values("Conviction Score", ascending=False, na_position="last")
         col_order = ["Ticker", "Core", "Valuation Status", "Expectations Status", "Quality Status",
-                     "Valuation Multiplier", "Expectations Burden", "Expectations Confidence", "Quality Score", "Quality Confidence", "Valuation Confidence", "Core Eligibility", "History Integrity", "Conviction Score",
+                     "Valuation Multiplier", "Expectations Burden", "Expectations Confidence", "Quality Score", "Quality Confidence", "Engines Complete", "Valuation Confidence", "Core Eligibility", "History Integrity", "Conviction Score",
                      "Hypothetical Weight", "Pre-Portfolio-Risk $ Recommendation", "Notes"]
         results_df = results_df[col_order]
 
