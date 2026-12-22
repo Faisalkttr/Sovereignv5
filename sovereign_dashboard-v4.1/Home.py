@@ -218,6 +218,8 @@ def _compute_engine_metrics(
         "Core Floor Eligible": "N/A",
         "History Integrity": "N/A",
         "Expectations Burden": np.nan,
+        "Expectations Confidence": "N/A",
+        "Expectations Cap": np.nan,
         "Quality Score": np.nan,
         "Quality Confidence": "N/A",
         "Quality Cap": np.nan,
@@ -226,13 +228,27 @@ def _compute_engine_metrics(
         "Notes": "",
     }
 
-    # --- Expectations Engine ---
+    # --- Expectations Engine (v3: fixed-horizon reverse-revenue model; core status is NOT an input) ---
     try:
         engine = SovereignExpectationsEngine(ticker, is_core=is_core)
-        exp_df = engine.hydrate_standalone_data()
+        # Prefer the Valuation Engine's dataset (historical share counts, FX, reporting lag) so both
+        # engines see one market-cap history; fall back to the engine's own reconstruction.
+        exp_df = None
+        try:
+            _vdf, _verr, _vfreq, _vfx = valuation_engine.get_hardened_valuation_data(ticker, lookback_years)
+            if not _verr and _vdf is not None:
+                _shared = getattr(SovereignExpectationsEngine, "shared_frame", None)
+                exp_df = _shared(_vdf, _vfreq) if _shared else None
+        except Exception:
+            exp_df = None
+        if exp_df is None:
+            exp_df = engine.hydrate_standalone_data()
         metrics = engine.execute(exp_df)
         row["Expectations Status"] = metrics["Expectations Classification"]
         row["Expectations Burden"] = metrics["Expectations Burden Score"]
+        row["Expectations Confidence"] = metrics.get("Expectations Confidence", "N/A")
+        _ecap = metrics.get("Expectations Cap")
+        row["Expectations Cap"] = np.nan if _ecap is None else _ecap
     except Exception as e:
         row["Notes"] = (row["Notes"] + " | " if row["Notes"] else "") + f"Expectations Engine exception: {e}"
 
@@ -326,7 +342,12 @@ def _compute_engine_metrics(
         # shouldn't get full-size deployment just because the Valuation
         # Engine alone says "Value Zone".
         effective_mult = val_mult if not np.isnan(val_mult) else 0.0
-        if not np.isnan(burden):
+        # Expectations v3 supplies its own cap (burden tiers + insufficient-evidence cap); legacy tiers
+        # only apply when the engine result carries no cap (e.g. a stubbed/older engine).
+        e_cap = row["Expectations Cap"]
+        if not np.isnan(e_cap):
+            effective_mult = min(effective_mult, e_cap)
+        elif not np.isnan(burden):
             if burden >= 75:
                 effective_mult = min(effective_mult, 0.50)
             elif burden >= 55:
@@ -487,7 +508,7 @@ with tab_grid:
 
         results_df = pd.DataFrame(results).sort_values("Conviction Score", ascending=False, na_position="last")
         col_order = ["Ticker", "Section", "Layer", "Structural Weight", "Core", "Valuation Status",
-                     "Expectations Status", "Quality Status", "Valuation Multiplier", "Expectations Burden",
+                     "Expectations Status", "Quality Status", "Valuation Multiplier", "Expectations Burden", "Expectations Confidence",
                      "Quality Score", "Quality Confidence", "Valuation Confidence", "Core Eligibility", "History Integrity", "Conviction Score", "Pre-Portfolio-Risk $ Recommendation", "Notes"]
         results_df = results_df[col_order]
 
@@ -602,7 +623,7 @@ with tab_adhoc:
 
         results_df = pd.DataFrame(results).sort_values("Conviction Score", ascending=False, na_position="last")
         col_order = ["Ticker", "Core", "Valuation Status", "Expectations Status", "Quality Status",
-                     "Valuation Multiplier", "Expectations Burden", "Quality Score", "Quality Confidence", "Valuation Confidence", "Core Eligibility", "History Integrity", "Conviction Score",
+                     "Valuation Multiplier", "Expectations Burden", "Expectations Confidence", "Quality Score", "Quality Confidence", "Valuation Confidence", "Core Eligibility", "History Integrity", "Conviction Score",
                      "Hypothetical Weight", "Pre-Portfolio-Risk $ Recommendation", "Notes"]
         results_df = results_df[col_order]
 

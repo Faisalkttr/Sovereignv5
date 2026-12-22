@@ -189,3 +189,11 @@ Use the "Verify entire grid" tab any time you edit `structural_grid.py`.
 - Macro multiplier (Macro-only mode) = `min(1.0, governed_target / 0.80)`, assuming governed_target is a portfolio deployment fraction. The manual slider is capped at 1.0x in that mode.
 - Every valuation decision carries `history_integrity = ESTIMATED_45D_LAG` plus `history_meta` (dates, lag, share-count method, FX assumption, policy version).
 - Dollar column renamed "Pre-Portfolio-Risk $ Recommendation"; Home shows a notice that Portfolio Engine limits are not applied.
+
+## Expectations Engine v3.0 (sovereignv5)
+- Fixed-horizon reverse-revenue model: required revenue = market cap / an explicit terminal P/S (default: the ticker's own historical median, one visible reference; override in the page). Required CAGR and expected CAGR are both measured over the same horizon (default 5y).
+- Burden (0 low, 100 extreme) = 45% required vs expected growth + 30% required vs realised growth + 25% forecast uncertainty (conservative-case gap and growth volatility). The historical P/S percentile and the forward-P/S-vs-target term are gone; core/tactical status is not an input.
+- Expected growth = analyst low/avg/high (or a realised-trend fallback with volatility bands) for year one, fading linearly to a long-run 3% by the horizon end. A missing forecast is missing evidence: with no evidence the burden is NaN ("Insufficient Evidence") and Home caps deployment at 0.50x instead of treating it as neutral.
+- Home feeds the engine the Valuation Engine's dataset (historical share counts, FX, reporting lag) through `shared_frame()`. If that dataset has no revenue (EV-based sectors) the engine falls back to its own reconstruction, which applies today's share count to history; that path lowers confidence and is labelled.
+- "Years to Normalise" is now the Constant-Market-Cap Revenue Catch-Up Horizon with statuses OK / ALREADY_NORMALISED / NO_POSITIVE_CATCHUP / UNAVAILABLE (no infinity).
+- Caps: burden >= 55 -> 0.75x, >= 75 -> 0.50x carried over from v2.1 but NOT recalibrated for the new score; every v3 weight and threshold is unbacktested policy in `sovereign_policy.EXPECTATIONS`. v2.1 stays available as `execute_v21()` for comparison.

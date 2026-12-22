@@ -59,3 +59,21 @@ MACRO = {
 }
 
 HISTORY_INTEGRITY = "ESTIMATED_45D_LAG"   # reconstructed valuation history, not point-in-time filings
+
+# 7. Expectations Engine v3.0 (fixed-horizon reverse-revenue model)
+# Burden 0 = low expectations burden, 100 = extreme. Thresholds are UNCALIBRATED: the burden's
+# distribution differs from v2.1, so the old classification/cap cut-offs are carried over only provisionally.
+EXPECTATIONS = {
+    "horizon_years": 5,
+    "long_run_growth": 0.03,          # annual growth that scenario growth fades toward by the horizon end
+    "weights": {"vs_expected": 0.45, "vs_history": 0.30, "uncertainty": 0.25},
+    "gap_full_score": 0.15,           # required-minus-expected CAGR (or minus historical) that scores 100
+    "conservative_gap_full_score": 0.20,
+    "volatility_full_score": 0.20,    # std-dev of YoY revenue growth that scores 100
+    "min_growth_observations": 3,
+    "classification_thresholds": [(75, "🔴 Priced-for-Perfection Risk"), (55, "🟠 High Execution Burden"),
+                                  (35, "🟡 Execution-Dependent Premium"), (-np.inf, "✅ Forward Expectations Manageable")],
+    "confidence_bands": [(0.90, "High"), (0.70, "Moderate"), (0.50, "Low"), (-np.inf, "Insufficient")],
+    "caps": [(75, 0.50), (55, 0.75)],  # burden >= x -> multiplier ceiling (preserved from v2.1, uncalibrated)
+    "insufficient_cap": 0.50,
+}

@@ -25,7 +25,8 @@ def _patch(monkeypatch, fail=False):
             return pd.DataFrame()
 
         def execute(self, df=None):
-            return {"Expectations Classification": "🟡", "Expectations Burden Score": 40.0}
+            return {"Expectations Classification": "🟡", "Expectations Burden Score": 40.0,
+                    **getattr(type(self), "extra", {})}
 
     monkeypatch.setattr(valuation_engine, "get_hardened_valuation_data", fake_val)
     monkeypatch.setattr(expectations_engine, "SovereignExpectationsEngine", FakeEngine)
@@ -129,3 +130,20 @@ def test_core_gate_and_macro_only_mode(monkeypatch):
         assert "QUALITY_UNVERIFIED" in unverified and "Deployment-eligible core" not in unverified
         assert "QUALITY_BELOW_GATE" in below
     assert "Tactical" in passing and "ESTIMATED_45D_LAG" in passing
+
+
+def test_expectations_cap_limits_home_deployment(monkeypatch):
+    import streamlit as st
+    _patch(monkeypatch)
+
+    def run(extra):
+        st.cache_resource.clear()
+        monkeypatch.setattr(expectations_engine.SovereignExpectationsEngine, "extra", extra, raising=False)
+        at = AppTest.from_file(HOME, default_timeout=120).run()
+        at.multiselect(key="grid_sections").set_value(["INFRA"]).run()
+        at.button(key="grid_run").click().run()
+        assert not at.exception, [e.value for e in at.exception]
+        return _deployed(at)
+
+    assert run({"Expectations Cap": 0.0, "Expectations Confidence": "Insufficient"}) == 0.0
+    assert run({}) > 0
