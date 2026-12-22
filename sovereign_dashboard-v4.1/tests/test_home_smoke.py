@@ -45,7 +45,7 @@ def test_grid_scan_deployment_never_exceeds_target(monkeypatch):
     assert not at.exception
     metrics = {m.label: m.value for m in at.metric}
     target = float(metrics["Scanned target allocation"].replace(",", ""))
-    deployed = float(metrics["Pre-risk recommended deployment"].replace(",", ""))
+    deployed = float(metrics["Recommended buy (after caps & holdings)"].replace(",", ""))
     assert 0 < deployed <= target * 1.5 + 1  # multiplier can reach 1.5x, never the old ~6x blow-up
     assert target <= 100000 * 0.13 + 1  # INFRA is 13% of the portfolio
 
@@ -81,7 +81,7 @@ def test_home_recovers_from_stale_structural_grid_module(monkeypatch):
 
 def _deployed(at):
     m = {x.label: x.value for x in at.metric}
-    return float(m["Pre-risk recommended deployment"].replace(",", ""))
+    return float(m["Recommended buy (after caps & holdings)"].replace(",", ""))
 
 
 def test_quality_v2_cap_limits_home_deployment(monkeypatch):
@@ -195,3 +195,30 @@ def test_missing_engine_is_consistent_in_score_and_dollars(monkeypatch):
     # Quality fetch failed: 2 of 3 and zero dollars (policy ceiling 0.0), not a silent neutral 50
     _, no_q, text_q = _scan(monkeypatch, quality="fail")
     assert "Incomplete engines: Quality" in text_q and no_q == 0.0
+
+
+def test_holdings_reduce_buy_and_position_cap_binds(monkeypatch):
+    import streamlit as st
+    _patch(monkeypatch)
+
+    def run(holdings="", portfolio=None):
+        st.cache_resource.clear()
+        at = AppTest.from_file(HOME, default_timeout=120).run()
+        if portfolio:
+            at.sidebar.number_input[0].set_value(portfolio)
+        if holdings:
+            at.sidebar.text_area[0].set_value(holdings)
+        at.multiselect(key="grid_sections").set_value(["INFRA"]).run()
+        at.button(key="grid_run").click().run()
+        assert not at.exception, [e.value for e in at.exception]
+        return at, _deployed(at)
+
+    at, base = run()
+    tickers = at.session_state["last_grid_scan_tickers"]
+    assert base > 0
+    # holding a lot of one scanned ticker lowers the total recommended buy, never below zero
+    _, with_held = run(f"{tickers[0]} 1000000")
+    assert 0 <= with_held < base
+    # bad lines are reported, not crashed on
+    at2, _ = run("this is not a holding")
+    assert any("Could not read" in w.value for w in at2.sidebar.warning)

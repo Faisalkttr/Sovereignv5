@@ -202,3 +202,9 @@ Use the "Verify entire grid" tab any time you edit `structural_grid.py`.
 - One definition of structural core: `structural_grid.CORE_ELIGIBLE_TICKERS` (the Valuation Engine's old 4-name `DEFAULT_CORE` now follows it).
 - The 0.5x macro floor for core names follows core-FLOOR eligibility, not the structural flag, so a QUALITY_UNVERIFIED core name loses it too.
 - Final multiplier is capped at 1.5x (`sovereign_policy.DEPLOYMENT`), so legacy-mode macro (up to 2.0x) can no longer stack to 3x.
+
+## Audit items 4, 5, 7, 8 (integration-fixes)
+- **8 Macro Engine module:** `engines/macro_engine.py` holds the scoring, phase, policy and governor logic (moved verbatim from the page). `get_macro_reading()` fetches FRED (cached 24h, failures not cached) and returns phase, confidence, both targets, a three-state regime and notes. Home calls it directly when a FRED key is available (secrets or sidebar); the page only collects inputs and renders. `tests/macro_harness.py` + `tests/test_macro_engine.py` reproduce the page's original readings on synthetic data.
+- **7 Data layer:** `yf_data.py` is the one revenue finder, one statement fetcher, and one shared `yf.Ticker` per symbol (30 min). "Clear cached scan data" now clears Home's cache, every engine's `st.cache_data` and the shared tickers.
+- **5 Completeness:** every row shows "n of 3" engines. Conviction is the mean of engines that reported (no neutral-50 fill). A missing engine limits dollars through `DEPLOYMENT["missing_engine_caps"]` (valuation 0.0, expectations 0.50, quality 0.0).
+- **4 Caps and holdings:** `Engine Target $` -> `Capped Target $` (10% single position, then 15% layer and 25% section pro-rata among scanned tickers) -> `Recommended Buy $` = capped target minus the holdings you paste in the sidebar. Correlation limits and the cash buffer are still not applied.
