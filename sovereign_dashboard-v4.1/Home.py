@@ -343,7 +343,7 @@ def _compute_engine_metrics(
                 dict(floors_cfg), report_freq=report_freq, fx_note=fx_note,
                 data_quality_notes=df_data.attrs.get("data_quality_notes"))
             fundamentals = None
-            if probe["signal"] == "DEEP_VALUE":   # extra Yahoo fetch only where it can change the outcome
+            if valuation_engine.needs_fundamental_check(probe):   # extra Yahoo fetch only where it can change the outcome
                 fundamentals = valuation_engine.get_fundamental_cross_check(ticker)
             dec = valuation_engine.valuation_decision(
                 ps, current_ps, core_for_valuation, z_threshold, valuation_regime_mode,

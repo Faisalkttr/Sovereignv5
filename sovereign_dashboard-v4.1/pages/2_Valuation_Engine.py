@@ -626,7 +626,7 @@ if ticker_input:
         try:
             _v5_probe = valuation_engine.valuation_decision(
                 ratio_series, current_ratio, is_core, z_threshold, macro_mode, floors_config, report_freq=report_freq)
-            _fund = valuation_engine.get_fundamental_cross_check(ticker_input) if _v5_probe["signal"] == "DEEP_VALUE" else None
+            _fund = valuation_engine.get_fundamental_cross_check(ticker_input) if valuation_engine.needs_fundamental_check(_v5_probe) else None
             v5 = valuation_engine.valuation_decision(
                 ratio_series, current_ratio, is_core, z_threshold, macro_mode, floors_config,
                 report_freq=report_freq, fundamentals=_fund)

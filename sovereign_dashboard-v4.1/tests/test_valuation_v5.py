@@ -136,3 +136,32 @@ def test_macro_policy_formula():
 def test_single_core_definition():
     from structural_grid import CORE_ELIGIBLE_TICKERS
     assert set(ve.DEFAULT_CORE) == set(CORE_ELIGIBLE_TICKERS)
+
+
+def _derating_series():
+    """Secular de-rating (the LULU shape): lowest ever, but z-scores stay inside +/-2 sigma."""
+    idx = pd.date_range("2020-01-01", periods=1600)
+    rng = np.random.default_rng(3)
+    return pd.Series(np.linspace(8.0, 1.0, 1600) + rng.normal(0, 0.05, 1600), index=idx)
+
+
+def test_lone_vote_with_deteriorating_fundamentals_is_halved_and_flagged():
+    s = _derating_series()
+    cur = 0.9
+    base = ve.valuation_decision(s, cur, False, 2.0, MODES["expansion"], FLOORS)
+    assert base["signal"] == "NORMAL" and base["under_votes"] and len(base["under_votes"]) == 1
+    assert ve.needs_fundamental_check(base)
+    bad = ve.valuation_decision(s, cur, False, 2.0, MODES["expansion"], FLOORS,
+                                fundamentals={"status": "Deteriorating", "warnings": ["revenue shrinking"]})
+    assert "Fundamentals Deteriorating" in bad["status"]
+    assert bad["multiplier"] == base["multiplier"] * ve.LONE_VOTE_TRAP_FACTOR
+    ok = ve.valuation_decision(s, cur, False, 2.0, MODES["expansion"], FLOORS,
+                               fundamentals={"status": "Supported", "warnings": []})
+    assert ok["multiplier"] == base["multiplier"] and "Normal Range" in ok["status"]
+
+
+def test_plain_normal_does_not_trigger_fundamental_fetch():
+    s = series()
+    cur = float(s.median())   # mid-range reading: no discount vote
+    d = ve.valuation_decision(s, cur, False, 2.0, MODES["expansion"], FLOORS)
+    assert d["signal"] == "NORMAL" and not ve.needs_fundamental_check(d)

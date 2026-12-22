@@ -1666,6 +1666,17 @@ def get_fundamental_cross_check(ticker: str):
         return {"status": "Unavailable", "points": 0, "warnings": []}
 
 
+# A lone undervaluation vote (state NORMAL) combined with deteriorating fundamentals is the classic
+# falling-knife pattern: the ratio is at the bottom of its own history because the business is shrinking.
+# Capital preservation comes first, so such a name gets HALF the Normal multiplier. Unvalidated policy.
+LONE_VOTE_TRAP_FACTOR = 0.50
+
+
+def needs_fundamental_check(decision) -> bool:
+    """True when a decision carries any undervaluation vote, so the fundamentals cross-check is worth fetching."""
+    return decision.get("signal") == "DEEP_VALUE" or bool(decision.get("under_votes"))
+
+
 def _state_multiplier(state, is_core, regime, floors):
     """The v4.2.1 decision matrix, state x core/tactical x regime (mirrors sovereign_allocation_engine)."""
     core = bool(is_core)
@@ -1748,6 +1759,11 @@ def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors
             status = _STATE_LABELS["NORMAL"]
             if verdict["under_votes"]:
                 reasons.append(f"Single discount indicator ({verdict['under_votes'][0]}) not confirmed")
+                if fund_status == "Deteriorating":
+                    mult *= LONE_VOTE_TRAP_FACTOR
+                    status = _STATE_LABELS["VALUE_TRAP"]
+                    reasons.append("Lone discount vote with deteriorating fundamentals, multiplier halved: "
+                                   + "; ".join((fundamentals or {}).get("warnings", [])))
 
     if hist["confidence_label"] == "Low" and signal != "INSUFFICIENT_VALUATION_HISTORY":
         mult *= LOW_CONFIDENCE_FACTOR
@@ -1757,6 +1773,7 @@ def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors
     return {"status": status, "multiplier": float(mult), "signal": signal, "history": hist,
             "confidence_label": hist["confidence_label"], "z_score": z, "robust_z": rz,
             "percentile": pct, "skewness": skew, "fundamentals_status": fund_status, "reasons": reasons,
+            "under_votes": verdict["under_votes"],
             "history_integrity": HISTORY_INTEGRITY,
             "history_meta": build_history_meta(series, report_freq, fx_note, data_quality_notes)}
 
