@@ -15,7 +15,9 @@ def _run(monkeypatch, fund_status):
     monkeypatch.setattr(valuation_engine, "get_hardened_valuation_data_v2",
                         lambda t, y: (df, None, "quarterly", "", "CONSUMER CYCLICAL", "PS"))
     monkeypatch.setattr(valuation_engine, "get_fundamental_cross_check",
-                        lambda t: {"status": fund_status, "warnings": ["revenue shrinking"]})
+                        lambda t: {"status": fund_status, "warnings": ["revenue shrinking"], "points": 4,
+                                   "revenue_cagr": -0.021, "operating_margin_latest": 0.08,
+                                   "operating_margin_median": 0.11, "fcf_margin_latest": 0.03})
     at = AppTest.from_file("../pages/2_Valuation_Engine.py", default_timeout=60)
     at.run()
     return at
@@ -29,6 +31,7 @@ def test_v5_first_and_legacy_collapsed(monkeypatch):
     assert any("legacy, NOT used by Home.py" in e.label for e in at.expander)
     # the v5 badge is rendered outside the legacy expander
     assert any("Normal Range" in i.value for i in at.info)
+    assert any("revenue CAGR -2.1%" in c.value and "FCF margin 3.0%" in c.value for c in at.caption)
 
 
 def test_trap_badge_is_warning(monkeypatch):

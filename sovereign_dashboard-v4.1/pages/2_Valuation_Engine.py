@@ -628,6 +628,15 @@ if ticker_input:
             d1.metric("v5 Deployment (of base tranche)", f"{base_tranche * v5['multiplier']:,.2f}")
             d2.metric("Core Classification", "Sovereign Core" if is_core else "Tactical Layer")
             d3.metric("Macro Posture", macro_mode)
+            _f = v5.get("fundamentals")
+            if _f and _f.get("status") != "Unavailable":
+                def _pct(x):
+                    return "n/a" if x is None or x != x else f"{x:.1%}"
+                st.caption(
+                    f"Fundamentals ({_f.get('points', '?')} annual points): revenue CAGR {_pct(_f.get('revenue_cagr'))} | "
+                    f"operating margin {_pct(_f.get('operating_margin_latest'))} vs own median "
+                    f"{_pct(_f.get('operating_margin_median'))} | FCF margin {_pct(_f.get('fcf_margin_latest'))}"
+                )
             for _r in v5["reasons"]:
                 st.write(f"- {_r}")
             if v5["multiplier"] != allocation_multiplier:

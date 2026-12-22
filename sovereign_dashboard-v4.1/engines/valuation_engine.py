@@ -1765,6 +1765,9 @@ def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors
                     reasons.append("Lone discount vote with deteriorating fundamentals, multiplier halved: "
                                    + "; ".join((fundamentals or {}).get("warnings", [])))
 
+    if fund_status == "Mixed":
+        reasons.append("Fundamentals mixed (no multiplier change): " + "; ".join((fundamentals or {}).get("warnings", [])))
+
     if hist["confidence_label"] == "Low" and signal != "INSUFFICIENT_VALUATION_HISTORY":
         mult *= LOW_CONFIDENCE_FACTOR
         reasons.append("Low history confidence: multiplier scaled")
@@ -1774,6 +1777,7 @@ def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors
             "confidence_label": hist["confidence_label"], "z_score": z, "robust_z": rz,
             "percentile": pct, "skewness": skew, "fundamentals_status": fund_status, "reasons": reasons,
             "under_votes": verdict["under_votes"],
+            "fundamentals": fundamentals,
             "history_integrity": HISTORY_INTEGRITY,
             "history_meta": build_history_meta(series, report_freq, fx_note, data_quality_notes)}
 

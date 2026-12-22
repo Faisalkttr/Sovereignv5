@@ -165,3 +165,13 @@ def test_plain_normal_does_not_trigger_fundamental_fetch():
     cur = float(s.median())   # mid-range reading: no discount vote
     d = ve.valuation_decision(s, cur, False, 2.0, MODES["expansion"], FLOORS)
     assert d["signal"] == "NORMAL" and not ve.needs_fundamental_check(d)
+
+
+def test_mixed_fundamentals_explain_which_test_failed_without_changing_multiplier():
+    s = _derating_series()
+    base = ve.valuation_decision(s, 0.9, False, 2.0, MODES["expansion"], FLOORS)
+    mixed = ve.valuation_decision(s, 0.9, False, 2.0, MODES["expansion"], FLOORS,
+                                  fundamentals={"status": "Mixed", "warnings": ["operating margin 8.0% vs median 11.0%"]})
+    assert mixed["multiplier"] == base["multiplier"]
+    assert any("operating margin 8.0%" in r for r in mixed["reasons"])
+    assert mixed["fundamentals"]["status"] == "Mixed"
