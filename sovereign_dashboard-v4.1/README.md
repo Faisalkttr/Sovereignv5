@@ -182,3 +182,10 @@ Use the "Verify entire grid" tab any time you edit `structural_grid.py`.
 - Core eligibility gate in Home.py: a structural-core name keeps core floors only with Quality score >= 50 and High/Moderate quality confidence; otherwise valuation treats it as tactical.
 - Macro: new default "Macro Engine only" runs valuation regime-neutral and uses governed_target / 0.80 as the one macro multiplier. The legacy double-tier mode is selectable.
 - Limits: history is still rebuilt with a fixed 45-day lag (labelled "estimated"), not actual filing dates. All cut-offs are unbacktested policy.
+
+### Valuation v5.0 decisions (applied)
+- Policy constants live in `sovereign_policy.py` (versioned, grouped: statistical, data confidence, deployment caps, fundamental check, core eligibility, macro). Unbacktested; not optimised.
+- `core_floor_eligible = structural_core AND quality_verified AND quality score >= 50`. Missing/insufficient Quality data gives `QUALITY_UNVERIFIED` (structural core is preserved, floors are withheld); a verified score below the gate gives `QUALITY_BELOW_GATE`.
+- Macro multiplier (Macro-only mode) = `min(1.0, governed_target / 0.80)`, assuming governed_target is a portfolio deployment fraction. The manual slider is capped at 1.0x in that mode.
+- Every valuation decision carries `history_integrity = ESTIMATED_45D_LAG` plus `history_meta` (dates, lag, share-count method, FX assumption, policy version).
+- Dollar column renamed "Pre-Portfolio-Risk $ Recommendation"; Home shows a notice that Portfolio Engine limits are not applied.

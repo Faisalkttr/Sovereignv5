@@ -1525,27 +1525,52 @@ def sovereign_allocation_engine(
 # All cut-offs below are stated policy proposals, NOT backtested.
 # ======================================================================
 
-# --- history evidence -------------------------------------------------
-MIN_DAILY_OBSERVATIONS = 30           # v4 threshold, now treated as insufficient, not neutral
-HISTORY_CONFIDENCE_BANDS = [(16, "High"), (10, "Moderate"), (6, "Low"), (-np.inf, "Insufficient")]
+# --- policy constants come from sovereign_policy.py (centralised, versioned, unbacktested) ---
+from sovereign_policy import (  # noqa: E402
+    STATISTICAL as _STAT, DATA_CONFIDENCE as _CONF, DEPLOYMENT_CAPS as _CAPS,
+    FUNDAMENTAL_CHECK as _FUND, HISTORY_INTEGRITY, POLICY_VERSION,
+)
+
+MIN_DAILY_OBSERVATIONS = _STAT["min_daily_observations"]
+HISTORY_CONFIDENCE_BANDS = _CONF["history_bands"]
 # Independent observations ~= years of history x reporting periods per year:
 # a daily P/S moves with price, but the denominator only changes when a report lands.
+DEEP_VALUE_PERCENTILE = _STAT["deep_value_percentile"]
+PRESSURE_PERCENTILE = _STAT["pressure_percentile"]
+PREMIUM_PERCENTILE = _STAT["premium_percentile"]
+MIN_CONSENSUS_VOTES = _STAT["min_consensus_votes"]
+CONFLICT_FACTOR = _CAPS["conflict_factor"]
+INSUFFICIENT_MULT = {"core": _CAPS["insufficient_mult_core"], "tactical": _CAPS["insufficient_mult_tactical"]}
+LOW_CONFIDENCE_FACTOR = _CONF["low_confidence_factor"]
+FUND_MIN_POINTS = _FUND["min_points"]
+FUND_MARGIN_DROP = _FUND["margin_drop"]
+FUND_DETERIORATING_POINTS = _FUND["deteriorating_points"]
 
-# --- classification votes ---------------------------------------------
-DEEP_VALUE_PERCENTILE = 10
-PRESSURE_PERCENTILE = 95
-PREMIUM_PERCENTILE = 80
-MIN_CONSENSUS_VOTES = 2
 
-# --- deployment policy for states the v4 matrix did not have ----------
-CONFLICT_FACTOR = 0.50                # Conflicting signals: this fraction of the Normal-range multiplier
-INSUFFICIENT_MULT = {"core": 0.25, "tactical": 0.0}   # no valuation evidence -> minimal / no new capital
-LOW_CONFIDENCE_FACTOR = 0.75          # Low history confidence scales the multiplier
+def _share_method(notes):
+    text = " ".join(notes or []).lower()
+    if "single current share count" in text:
+        return "CURRENT_SHARES_CONSTANT (no historical share series)"
+    if "constant fallback share count" in text:
+        return "HISTORICAL_SERIES_PARTIAL (earlier dates use a constant fallback)"
+    return "HISTORICAL_SERIES"
 
-# --- fundamental cross-check ------------------------------------------
-FUND_MIN_POINTS = 3
-FUND_MARGIN_DROP = 0.05               # operating margin this far below its own median = deteriorating
-FUND_DETERIORATING_POINTS = 2         # of 3 warning signs
+
+def build_history_meta(series, report_freq, fx_note="", data_quality_notes=None):
+    """Audit record for the reconstructed valuation history (kept with every decision)."""
+    clean = series.replace([np.inf, -np.inf], np.nan).dropna()
+    return {
+        "history_integrity": HISTORY_INTEGRITY,
+        "reporting_lag_days": REPORTING_LAG_DAYS,
+        "start": str(clean.index[0])[:10] if len(clean) else None,
+        "end": str(clean.index[-1])[:10] if len(clean) else None,
+        "n_obs": int(len(clean)),
+        "report_freq": str(report_freq),
+        "share_count_method": _share_method(data_quality_notes),
+        "fx_assumption": fx_note or "none reported",
+        "data_quality_notes": list(data_quality_notes or []),
+        "policy_version": POLICY_VERSION,
+    }
 
 
 def _regime_from_mode(macro_mode):
@@ -1745,7 +1770,7 @@ _STATE_LABELS = {
 
 
 def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors,
-                       report_freq="quarterly", fundamentals=None):
+                       report_freq="quarterly", fundamentals=None, fx_note="", data_quality_notes=None):
     """
     v5.0 decision. `series` is the historical ratio series, `current` today's value.
     `macro_mode` selects the regime tier; pass an Expansion string to run regime-neutral
@@ -1809,7 +1834,9 @@ def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors
 
     return {"status": status, "multiplier": float(mult), "signal": signal, "history": hist,
             "confidence_label": hist["confidence_label"], "z_score": z, "robust_z": rz,
-            "percentile": pct, "skewness": skew, "fundamentals_status": fund_status, "reasons": reasons}
+            "percentile": pct, "skewness": skew, "fundamentals_status": fund_status, "reasons": reasons,
+            "history_integrity": HISTORY_INTEGRITY,
+            "history_meta": build_history_meta(series, report_freq, fx_note, data_quality_notes)}
 
 
 # ----------------------------------------------------------------------

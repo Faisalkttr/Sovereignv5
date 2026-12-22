@@ -44,7 +44,7 @@ def test_grid_scan_deployment_never_exceeds_target(monkeypatch):
     assert not at.exception
     metrics = {m.label: m.value for m in at.metric}
     target = float(metrics["Scanned target allocation"].replace(",", ""))
-    deployed = float(metrics["Suggested deployment"].replace(",", ""))
+    deployed = float(metrics["Pre-risk recommended deployment"].replace(",", ""))
     assert 0 < deployed <= target * 1.5 + 1  # multiplier can reach 1.5x, never the old ~6x blow-up
     assert target <= 100000 * 0.13 + 1  # INFRA is 13% of the portfolio
 
@@ -80,7 +80,7 @@ def test_home_recovers_from_stale_structural_grid_module(monkeypatch):
 
 def _deployed(at):
     m = {x.label: x.value for x in at.metric}
-    return float(m["Suggested deployment"].replace(",", ""))
+    return float(m["Pre-risk recommended deployment"].replace(",", ""))
 
 
 def test_quality_v2_cap_limits_home_deployment(monkeypatch):
@@ -122,8 +122,10 @@ def test_core_gate_and_macro_only_mode(monkeypatch):
         return _table_text(at)
 
     passing = run({"confidence_label": "High"})
-    failing = run({"confidence_label": "Low"})
+    unverified = run({"confidence_label": "Insufficient"})
+    below = run({"confidence_label": "High", "quality_score": 40.0})
     if any(t in passing for t in CORE_ELIGIBLE_TICKERS):
         assert "Deployment-eligible core" in passing
-        assert "not eligible" in failing and "Deployment-eligible core" not in failing
-    assert "Tactical" in passing
+        assert "QUALITY_UNVERIFIED" in unverified and "Deployment-eligible core" not in unverified
+        assert "QUALITY_BELOW_GATE" in below
+    assert "Tactical" in passing and "ESTIMATED_45D_LAG" in passing
