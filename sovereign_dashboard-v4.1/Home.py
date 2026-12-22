@@ -39,6 +39,7 @@ from engines.expectations_engine import SovereignExpectationsEngine
 from engines import valuation_engine
 from engines import quality_engine
 from engines import macro_engine
+import yf_data
 from sovereign_policy import CORE_ELIGIBILITY, DEPLOYMENT, MACRO, POLICY_VERSION
 import importlib
 
@@ -184,8 +185,11 @@ _CACHE, _CACHE_LOCK = _metric_cache()
 
 
 def _fetch_cache_clear():
+    """Clear EVERYTHING: Home's scan cache, every engine's st.cache_data (valuation, quality, fundamentals,
+    macro) and the shared Yahoo Ticker objects."""
     with _CACHE_LOCK:
         _CACHE.clear()
+    yf_data.clear_all()
 
 
 def _fetch_engine_metrics(*args) -> dict:
@@ -202,7 +206,8 @@ def _fetch_engine_metrics(*args) -> dict:
     return dict(row)
 
 
-if st.sidebar.button("🔄 Clear cached scan data", help="Forces a fresh Yahoo fetch on the next scan."):
+if st.sidebar.button("🔄 Clear cached scan data", help="Clears the scan cache, all engine caches (24h valuation/quality/macro data) and shared Yahoo objects, "
+         "so the next scan fetches everything fresh."):
     _fetch_cache_clear()
     st.sidebar.success("Cache cleared.")
 

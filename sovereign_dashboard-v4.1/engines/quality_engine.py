@@ -37,6 +37,11 @@ import re
 import numpy as np
 import pandas as pd
 import streamlit as st
+from yf_data import (  # shared data layer (one implementation for all engines)
+    REVENUE_CANDIDATES as _REVENUE_CANDIDATES, REVENUE_EXCLUDE as _REVENUE_EXCLUDE,
+    find_revenue_row as _find_revenue_row, first_present as _first_present, get_statement as _safe_get_statement,
+    get_ticker as _get_ticker, norm_label as _norm_label,
+)
 import yfinance as yf
 
 MODEL_VERSION = "v2.0"
@@ -280,110 +285,17 @@ def classify_quality(score):
         return "🔴 Fragile Quality"
 
 
-def _norm_label(label):
-    return re.sub(r"[^a-z0-9]", "", str(label).lower())
 
 
-def _first_present(df, candidates):
-    """
-    Returns the first row label from `candidates` present in df.index. Exact
-    match first, then a case/space/punctuation-insensitive match, so label
-    variants from Yahoo's Morningstar-based statements still resolve.
-    """
-    if df is None or df.empty:
-        return None
-    for label in candidates:
-        if label in df.index:
-            return label
-    norm_map = {}
-    for existing in df.index:
-        norm_map.setdefault(_norm_label(existing), existing)
-    for label in candidates:
-        hit = norm_map.get(_norm_label(label))
-        if hit is not None:
-            return hit
-    return None
 
 
-_REVENUE_CANDIDATES = [
-    "Total Revenue", "TotalRevenue", "Total Revenues", "Revenue", "Revenues",
-    "Net Revenue", "Net Sales", "Total Net Sales", "Sales", "Operating Revenue",
-    "Total Operating Revenue",
-]
-_REVENUE_EXCLUDE = (
-    "cost", "expense", "growth", "pershare", "margin", "deferred", "unearned",
-    "receivable", "interest", "gain", "loss", "tax", "percent", "other",
-    "forecast", "estimate", "income",
-)
 
 
-def _find_revenue_row(df):
-    """
-    Best total-revenue row label or None: candidate match first, then any label
-    reading as a TOTAL revenue/sales line (largest latest value). A lone
-    component line ("Product Revenue") is deliberately rejected -- it would
-    understate revenue and distort every margin built on it.
-    """
-    if df is None or df.empty:
-        return None
-    label = _first_present(df, _REVENUE_CANDIDATES)
-    if label is not None and df.loc[label].dropna().shape[0] > 0:
-        return label
-    best, best_val = None, -np.inf
-    for lbl in df.index:
-        n = _norm_label(lbl)
-        if ("revenue" in n or "sales" in n) and "total" in n and not any(x in n for x in _REVENUE_EXCLUDE):
-            row = pd.to_numeric(df.loc[lbl], errors="coerce").dropna()
-            if row.empty:
-                continue
-            val = float(row.sort_index().iloc[-1])
-            if val > best_val:
-                best, best_val = lbl, val
-    return best
 
 
 # yfinance has renamed statement accessors across versions; try each alias.
-_STATEMENT_ALIASES = {
-    "financials": ["financials", "income_stmt"],
-    "balance_sheet": ["balance_sheet", "balancesheet"],
-    "cashflow": ["cashflow", "cash_flow"],
-}
 
 
-def _safe_get_statement(stock, attr_name, errors):
-    """
-    Fetches one statement, trying aliases, and records the REAL exception.
-    yfinance >= 1.x defaults to config.debug.hide_exceptions = True, which turns
-    a Yahoo-side failure (429 / timeout / block) into a silently EMPTY frame --
-    indistinguishable from "this ticker has no data". We switch the real
-    exceptions back on for the call and restore the setting afterwards.
-    """
-    dbg, prev = None, None
-    try:
-        dbg = yf.config.debug
-        prev = dbg.hide_exceptions
-        dbg.hide_exceptions = False
-    except Exception:
-        dbg = None  # older yfinance without the config API
-
-    try:
-        for name in _STATEMENT_ALIASES.get(attr_name, [attr_name]):
-            try:
-                result = getattr(stock, name)
-                result = result() if callable(result) else result
-                if isinstance(result, pd.DataFrame) and not result.empty:
-                    return result
-            except AttributeError:
-                continue
-            except Exception as e:
-                errors[attr_name] = f"{type(e).__name__}: {str(e)[:160]}"
-    finally:
-        if dbg is not None:
-            try:
-                dbg.hide_exceptions = prev
-            except Exception:
-                pass
-    return pd.DataFrame()
 
 
 def _latest_value(df, row_label):
@@ -634,7 +546,7 @@ def _build_quality_data(ticker: str):
                   dilution_rate, plus raw components for transparency.
     """
     try:
-        stock = yf.Ticker(ticker)
+        stock = _get_ticker(ticker)
 
         fetch_errors = {}
         income = _safe_get_statement(stock, "financials", fetch_errors)
