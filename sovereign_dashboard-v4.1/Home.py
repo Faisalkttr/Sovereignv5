@@ -462,6 +462,9 @@ def format_results(df: pd.DataFrame) -> pd.DataFrame:
         lambda x: f"{x:.1f}" if pd.notna(x) else "-")
     display_df["Conviction Score"] = display_df["Conviction Score"].map(
         lambda x: f"{x:.1f}" if pd.notna(x) else "-")
+    if "Deployment Multiplier" in display_df.columns:
+        display_df["Deployment Multiplier"] = display_df["Deployment Multiplier"].map(
+            lambda x: f"{x:.2f}x" if pd.notna(x) else "-")
     for _col in ("Pre-Portfolio-Risk $ Recommendation", "Engine Target $", "Capped Target $", "Held $",
                  "Recommended Buy $"):
         if _col in display_df.columns:
@@ -557,6 +560,10 @@ with tab_grid:
                     info["target_weight"] * total_portfolio_value * deployment_mult
                     if pd.notna(deployment_mult) else np.nan
                 )
+                row["Deployment Multiplier"] = deployment_mult
+                row["Macro Phase"] = (_macro_reading or {}).get("phase", "N/A")
+                row["Macro Regime"] = (_macro_reading or {}).get("regime_three_state", "N/A")
+                row["Policy Version"] = POLICY_VERSION
                 results.append(row)
 
         # Position / layer / section limits and current holdings (Portfolio Engine policy)
@@ -576,7 +583,8 @@ with tab_grid:
         results_df = pd.DataFrame(results).sort_values("Conviction Score", ascending=False, na_position="last")
         col_order = ["Ticker", "Section", "Layer", "Structural Weight", "Core", "Valuation Status",
                      "Expectations Status", "Quality Status", "Valuation Multiplier", "Expectations Burden", "Expectations Confidence",
-                     "Quality Score", "Quality Confidence", "Engines Complete", "Valuation Confidence", "Core Eligibility", "History Integrity", "Conviction Score", "Engine Target $", "Capped Target $", "Cap Applied", "Held $", "Recommended Buy $", "Notes"]
+                     "Quality Score", "Quality Confidence", "Engines Complete", "Valuation Confidence", "Core Eligibility", "History Integrity", "Conviction Score", "Engine Target $", "Capped Target $", "Cap Applied", "Held $", "Recommended Buy $",
+                     "Deployment Multiplier", "Macro Phase", "Macro Regime", "Policy Version", "Notes"]
         results_df = results_df[col_order]
 
         st.session_state["last_grid_scan_tickers"] = results_df["Ticker"].tolist()

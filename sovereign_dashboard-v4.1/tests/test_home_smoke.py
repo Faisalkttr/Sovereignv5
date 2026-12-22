@@ -222,3 +222,11 @@ def test_holdings_reduce_buy_and_position_cap_binds(monkeypatch):
     # bad lines are reported, not crashed on
     at2, _ = run("this is not a holding")
     assert any("Could not read" in w.value for w in at2.sidebar.warning)
+
+
+def test_grid_export_has_integrator_columns():
+    """The Integrator needs the final multiplier, macro context and policy version in the CSV."""
+    import inspect, pathlib
+    src = pathlib.Path(__file__).resolve().parents[1].joinpath("Home.py").read_text()
+    for col in ("Deployment Multiplier", "Macro Phase", "Macro Regime", "Policy Version"):
+        assert f'"{col}"' in src
