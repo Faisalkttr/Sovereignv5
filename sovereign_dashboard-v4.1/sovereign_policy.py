@@ -77,3 +77,8 @@ EXPECTATIONS = {
     "caps": [(75, 0.50), (55, 0.75)],  # burden >= x -> multiplier ceiling (preserved from v2.1, uncalibrated)
     "insufficient_cap": 0.50,
 }
+
+# 8. Final deployment (applied in Home.py after every engine cap and the macro multiplier)
+DEPLOYMENT = {
+    "max_final_multiplier": 1.50,   # no combination of valuation x macro may exceed the valuation matrix maximum
+}

@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from engines.expectations_engine import SovereignExpectationsEngine
 from engines import valuation_engine
 from engines import quality_engine
-from sovereign_policy import CORE_ELIGIBILITY, MACRO, POLICY_VERSION
+from sovereign_policy import CORE_ELIGIBILITY, DEPLOYMENT, MACRO, POLICY_VERSION
 import importlib
 
 import structural_grid as _sg
@@ -383,9 +383,11 @@ def scan_ticker(ticker: str, is_core: bool) -> dict:
     ))
     effective_mult = row.pop("_effective_mult_premacro", None)
     if effective_mult is not None:
-        row["Deployment Multiplier"] = effective_mult * (
-            macro_multiplier if not is_core else max(macro_multiplier, 0.5)
-        )
+        # The macro floor for core names is a core privilege like the valuation floors, so it follows
+        # core-floor ELIGIBILITY (quality-verified), not the structural-core flag.
+        floor_ok = row.get("Core Floor Eligible") == "Yes"
+        raw = effective_mult * (macro_multiplier if not floor_ok else max(macro_multiplier, 0.5))
+        row["Deployment Multiplier"] = min(raw, DEPLOYMENT["max_final_multiplier"])
     else:
         row["Deployment Multiplier"] = np.nan
     return row

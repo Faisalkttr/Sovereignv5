@@ -197,3 +197,8 @@ Use the "Verify entire grid" tab any time you edit `structural_grid.py`.
 - Home feeds the engine the Valuation Engine's dataset (historical share counts, FX, reporting lag) through `shared_frame()`. If that dataset has no revenue (EV-based sectors) the engine falls back to its own reconstruction, which applies today's share count to history; that path lowers confidence and is labelled.
 - "Years to Normalise" is now the Constant-Market-Cap Revenue Catch-Up Horizon with statuses OK / ALREADY_NORMALISED / NO_POSITIVE_CATCHUP / UNAVAILABLE (no infinity).
 - Caps: burden >= 55 -> 0.75x, >= 75 -> 0.50x carried over from v2.1 but NOT recalibrated for the new score; every v3 weight and threshold is unbacktested policy in `sovereign_policy.EXPECTATIONS`. v2.1 stays available as `execute_v21()` for comparison.
+
+### Integration review (all three engines)
+- One definition of structural core: `structural_grid.CORE_ELIGIBLE_TICKERS` (the Valuation Engine's old 4-name `DEFAULT_CORE` now follows it).
+- The 0.5x macro floor for core names follows core-FLOOR eligibility, not the structural flag, so a QUALITY_UNVERIFIED core name loses it too.
+- Final multiplier is capped at 1.5x (`sovereign_policy.DEPLOYMENT`), so legacy-mode macro (up to 2.0x) can no longer stack to 3x.

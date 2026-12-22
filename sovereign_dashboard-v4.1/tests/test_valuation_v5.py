@@ -131,3 +131,8 @@ def test_macro_policy_formula():
     import sovereign_policy as sp
     f = lambda g: min(sp.MACRO["max_multiplier"], g / sp.MACRO["full_pace_target"])
     assert [round(f(g), 2) for g in (0.2, 0.4, 0.6, 0.8, 1.0)] == [0.25, 0.5, 0.75, 1.0, 1.0]
+
+
+def test_single_core_definition():
+    from structural_grid import CORE_ELIGIBLE_TICKERS
+    assert set(ve.DEFAULT_CORE) == set(CORE_ELIGIBLE_TICKERS)

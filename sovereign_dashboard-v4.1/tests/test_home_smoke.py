@@ -147,3 +147,24 @@ def test_expectations_cap_limits_home_deployment(monkeypatch):
 
     assert run({"Expectations Cap": 0.0, "Expectations Confidence": "Insufficient"}) == 0.0
     assert run({}) > 0
+
+
+def test_macro_core_floor_requires_eligibility_and_final_cap(monkeypatch):
+    """A structural-core name that is QUALITY_UNVERIFIED must not keep the 0.5x macro floor."""
+    import streamlit as st
+    from structural_grid import CORE_ELIGIBLE_TICKERS
+    _patch(monkeypatch)
+    base = {"classification": "x", "quality_score": 80.0}
+
+    def run(extra):
+        st.cache_resource.clear()
+        monkeypatch.setattr(quality_engine, "compute_quality_score", lambda t, m: {**base, **extra})
+        at = AppTest.from_file(HOME, default_timeout=120).run()
+        at.multiselect(key="grid_sections").set_value(["INFRA"]).run()
+        at.button(key="grid_run").click().run()
+        assert not at.exception, [e.value for e in at.exception]
+        return _deployed(at)
+
+    eligible = run({"confidence_label": "High"})
+    unverified = run({"confidence_label": "Insufficient"})
+    assert unverified <= eligible

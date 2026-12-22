@@ -83,7 +83,12 @@ STATUS_LEGEND = {
     "🔴 Tactical Valuation Halt": "Tactical asset valuation pressure is extreme; fresh deployment is paused.",
 }
 
-DEFAULT_CORE = ["FNV", "TPL", "ASML", "PANW"]
+# One definition of "structural core": the grid's CORE_ELIGIBLE_TICKERS (previously a separate 4-name list here).
+try:
+    from structural_grid import CORE_ELIGIBLE_TICKERS as _GRID_CORE
+    DEFAULT_CORE = sorted(_GRID_CORE)
+except Exception:  # structural_grid not importable (standalone use): keep the old starter list
+    DEFAULT_CORE = ["FNV", "TPL", "ASML", "PANW"]
 
 # Explicit, permanent core overrides -- tickers that should NEVER be
 # subject to the full 🔴 Tactical Valuation Halt (allocation_multiplier =
