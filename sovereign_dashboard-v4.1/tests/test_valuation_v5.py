@@ -1,3 +1,4 @@
+import pytest
 import itertools
 
 import numpy as np
@@ -175,3 +176,67 @@ def test_mixed_fundamentals_explain_which_test_failed_without_changing_multiplie
     assert mixed["multiplier"] == base["multiplier"]
     assert any("operating margin 8.0%" in r for r in mixed["reasons"])
     assert mixed["fundamentals"]["status"] == "Mixed"
+
+
+# ---- v5.1: log-basis Z shadow mode -------------------------------------------------------------
+def _skewed_series():
+    """Log-uniform between 3x and 20x: raw Z has a hard floor, log Z does not."""
+    idx = pd.date_range("2019-01-01", periods=1600)
+    rng = np.random.default_rng(11)
+    vals = np.exp(rng.uniform(np.log(3), np.log(20), 1600))
+    return pd.Series(vals, index=idx)
+
+
+def test_raw_z_floor_is_unreachable_but_log_z_is_not():
+    s = _skewed_series()
+    cur = 2.0                                    # de-rated below everything seen
+    z_raw, rz_raw = ve.compute_z_pair(s, cur, "raw")
+    z_log, rz_log = ve.compute_z_pair(s, cur, "log")
+    assert z_raw > -s.mean() / s.std() - 1e-9    # the -mean/std floor
+    assert z_raw > -2.0 and z_log < -2.0 and rz_log < rz_raw
+
+
+def test_log_is_taken_before_median_and_mad():
+    s = _skewed_series()
+    cur = 2.0
+    logs = np.log(s)
+    expected_rz, _, _ = ve.calculate_robust_z_score(logs, float(np.log(cur)))
+    assert ve.compute_z_pair(s, cur, "log")[1] == expected_rz
+    # and it is NOT the log of the raw robust z
+    assert ve.compute_z_pair(s, cur, "log")[1] != ve.compute_z_pair(s, cur, "raw")[1]
+
+
+def test_percentile_identical_under_log():
+    s = _skewed_series()
+    cur = 5.0
+    p_raw = ve.calculate_distribution_diagnostics(s, cur)["percentile"]
+    p_log = ve.calculate_distribution_diagnostics(np.log(s), float(np.log(cur)))["percentile"]
+    assert p_raw == p_log
+
+
+def test_log_basis_protects_against_non_positive_values():
+    s = _skewed_series().copy()
+    s.iloc[10] = 0.0
+    s.iloc[20] = -1.0
+    z, rz = ve.compute_z_pair(s, 5.0, "log")
+    assert np.isfinite(z) and np.isfinite(rz)
+    assert all(np.isnan(v) for v in ve.compute_z_pair(s, 0.0, "log"))
+    assert all(np.isnan(v) for v in ve.compute_z_pair(s, -3.0, "log"))
+    with pytest.raises(ValueError):
+        ve.compute_z_pair(s, 5.0, "sqrt")
+
+
+def test_decision_default_is_raw_and_shadow_shows_log():
+    s = _skewed_series()
+    d_raw = ve.valuation_decision(s, 2.0, True, 2.0, MODES["transition"], FLOORS)
+    assert d_raw["z_basis"] == "raw" and ve.Z_BASIS_DEFAULT == "raw"
+    d_log = ve.valuation_decision(s, 2.0, True, 2.0, MODES["transition"], FLOORS, z_basis="log")
+    assert d_log["z_basis"] == "log"
+    # raw: only the percentile can vote -> Normal; log: the Z vote joins the percentile -> Value Zone
+    assert d_raw["signal"] == "NORMAL" and d_raw["shadow"]["signal"] == "DEEP_VALUE"
+    assert d_log["signal"] == "DEEP_VALUE" and d_log["shadow"]["signal"] == "NORMAL"
+    assert d_log["multiplier"] > d_raw["multiplier"]
+    # raw values are always retained for reference
+    assert d_log["z_raw"] == d_raw["z_score"] and d_raw["z_log"] == d_log["z_score"]
+    # percentile is basis-independent
+    assert d_raw["percentile"] == d_log["percentile"]

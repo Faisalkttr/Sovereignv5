@@ -19,6 +19,12 @@ STATISTICAL = {
     "pressure_percentile": 95,
     "premium_percentile": 80,
     "min_consensus_votes": 2,
+    # Which series the Z-score and robust-Z votes are computed on: "raw" (the ratio, v5.0 behaviour)
+    # or "log" (ln of the ratio, v5.1 validation). The percentile is identical under both.
+    # "raw" stays the default until the log basis has been validated across tickers.
+    # Flipping this changes classifications: bump POLICY_VERSION too, so the Integrator
+    # suppresses conviction tripwires across the methodology change.
+    "z_basis": "raw",
 }
 
 # 2. Data-confidence requirements

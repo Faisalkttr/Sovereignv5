@@ -190,6 +190,16 @@ rolling_window = st.sidebar.slider(
     60
 )
 
+z_basis = st.sidebar.selectbox(
+    "Z-score basis (statistical votes)",
+    ["raw", "log"],
+    index=0 if valuation_engine.Z_BASIS_DEFAULT == "raw" else 1,
+    help="raw = ratio (v5.0 behaviour). log = natural log of the ratio (v5.1 validation): removes the zero "
+         "floor that can make a -2 sigma reading unreachable for heavily de-rated names. The other basis is "
+         "always shown beside the verdict. The percentile vote is identical under both. Home uses the policy "
+         "default (sovereign_policy.STATISTICAL['z_basis']), not this selector.",
+)
+
 show_causal = st.sidebar.checkbox(
     "Show Lookahead-Free Expanding Window Causal Z-Score",
     value=True
@@ -607,11 +617,12 @@ if _analysis_ready:
         # --------------------------------------------------------------
         try:
             _v5_probe = valuation_engine.valuation_decision(
-                ratio_series, current_ratio, is_core, z_threshold, macro_mode, floors_config, report_freq=report_freq)
+                ratio_series, current_ratio, is_core, z_threshold, macro_mode, floors_config, report_freq=report_freq,
+                z_basis=z_basis)
             _fund = valuation_engine.get_fundamental_cross_check(ticker_input) if valuation_engine.needs_fundamental_check(_v5_probe) else None
             v5 = valuation_engine.valuation_decision(
                 ratio_series, current_ratio, is_core, z_threshold, macro_mode, floors_config,
-                report_freq=report_freq, fundamentals=_fund)
+                report_freq=report_freq, fundamentals=_fund, z_basis=z_basis)
             st.markdown("## 🧭 v5.0 Consensus Decision")
             st.caption("This is the verdict Home.py uses. The v4.2.1 view further down is kept as a reference only.")
             _badge = f"### {v5['status']}"
@@ -637,6 +648,20 @@ if _analysis_ready:
             d1.metric("v5 Deployment (of base tranche)", f"{base_tranche * v5['multiplier']:,.2f}")
             d2.metric("Core Classification", "Sovereign Core" if is_core else "Tactical Layer")
             d3.metric("Macro Posture", macro_mode)
+            def _n(x):
+                return "n/a" if x is None or x != x else f"{x:.2f}"
+            _sh = v5["shadow"]
+            st.markdown("**Statistical basis comparison** (only the active basis drives the verdict)")
+            st.table(pd.DataFrame({
+                "Basis": [f"{v5['z_basis']} (active)", f"{_sh['basis']} (shadow)"],
+                "Standard Z": [_n(v5["z_score"]), _n(_sh["z"])],
+                "Robust Z": [_n(v5["robust_z"]), _n(_sh["robust_z"])],
+                "Percentile": [_n(v5["percentile"])] * 2,
+                "Signal": [v5["signal"], _sh["signal"]],
+                "Multiplier (pre-fundamentals)": ["-", f"{_sh['multiplier_before_fundamentals']:.2f}x"],
+            }).astype(str))
+            st.caption("Thresholds are the same number on both bases. A log Z of -2 is not economically the "
+                       "same as a raw Z of -2, so treat the log basis as a benchmark under validation, not calibrated.")
             _f = v5.get("fundamentals")
             if _f and _f.get("status") != "Unavailable":
                 def _pct(x):
@@ -887,19 +912,22 @@ if _analysis_ready:
 
         df_ts = df_data.copy()
 
-        roll_mean = df_ts[ratio_col].rolling(rolling_window).mean()
-        roll_std = df_ts[ratio_col].rolling(rolling_window).std()
+        _zcol = df_ts[ratio_col]
+        if z_basis == "log":
+            _zcol = np.log(_zcol.where(_zcol > 0))
+        roll_mean = _zcol.rolling(rolling_window).mean()
+        roll_std = _zcol.rolling(rolling_window).std()
 
         df_ts["Z_tactical"] = (
-            df_ts[ratio_col] - roll_mean
+            _zcol - roll_mean
         ) / roll_std.replace(0, np.nan)
 
         if show_causal:
-            expanding_mean = df_ts[ratio_col].expanding(min_periods=rolling_window).mean()
-            expanding_std = df_ts[ratio_col].expanding(min_periods=rolling_window).std()
+            expanding_mean = _zcol.expanding(min_periods=rolling_window).mean()
+            expanding_std = _zcol.expanding(min_periods=rolling_window).std()
 
             df_ts["Z_causal_expanding"] = (
-                df_ts[ratio_col] - expanding_mean
+                _zcol - expanding_mean
             ) / expanding_std.replace(0, np.nan)
 
         df_ts = df_ts.replace([np.inf, -np.inf], np.nan)

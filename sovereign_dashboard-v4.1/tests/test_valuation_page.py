@@ -53,3 +53,13 @@ def test_nothing_loads_until_run_is_clicked(monkeypatch):
     # editing the symbol afterwards needs a new click
     at.text_input[0].set_value("NKE").run()
     assert not any("v5.0 Consensus Decision" in m.value for m in at.markdown)
+
+
+def test_basis_comparison_table_is_shown(monkeypatch):
+    at = _run(monkeypatch, "Supported")
+    assert not at.exception
+    assert any("raw (active)" in str(t.value.values) for t in at.table)
+    sel = [x for x in at.sidebar.selectbox if x.label.startswith("Z-score basis")][0]
+    sel.set_value("log").run()
+    assert not at.exception
+    assert any("log (active)" in str(t.value.values) for t in at.table)

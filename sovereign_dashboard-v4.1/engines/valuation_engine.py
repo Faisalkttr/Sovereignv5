@@ -1538,6 +1538,35 @@ def assess_valuation_history(series, report_freq="quarterly", pit_basis="estimat
             "confidence_label": label, "sufficient": label != "Insufficient", "pit_basis": pit_basis}
 
 
+Z_BASES = ("raw", "log")
+Z_BASIS_DEFAULT = _STAT["z_basis"]
+
+
+def compute_z_pair(series, current, basis="raw"):
+    """
+    Standard Z and MAD-robust Z of `current` against `series` on the chosen basis.
+
+    basis="log": the natural log is taken FIRST, then mean/std and median/MAD are computed on the
+    logged observations (never a log of a raw Z). Non-positive or non-finite ratios are dropped,
+    and a non-positive `current` gives (nan, nan). A positive ratio has a floor at zero, so a raw
+    Z can never go below -mean/std; the log removes that floor.
+    """
+    if basis not in Z_BASES:
+        raise ValueError(f"basis must be one of {Z_BASES}")
+    clean = series.replace([np.inf, -np.inf], np.nan).dropna()
+    if basis == "log":
+        clean = clean[clean > 0]
+        if current is None or not np.isfinite(current) or current <= 0:
+            return np.nan, np.nan
+        clean, current = np.log(clean), float(np.log(current))
+    if len(clean) < MIN_DAILY_OBSERVATIONS:
+        return np.nan, np.nan
+    std = clean.std()
+    z = (current - clean.mean()) / std if std and std == std else np.nan
+    rz, _, _ = calculate_robust_z_score(clean, current)
+    return z, rz
+
+
 def classify_valuation_consensus(z_score, robust_z_score, percentile, z_threshold, history_sufficient=True):
     """
     Consensus classification. Signals: DEEP_VALUE, PRESSURE, PREMIUM, NORMAL,
@@ -1703,9 +1732,11 @@ _STATE_LABELS = {
 
 
 def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors,
-                       report_freq="quarterly", fundamentals=None, fx_note="", data_quality_notes=None):
+                       report_freq="quarterly", fundamentals=None, fx_note="", data_quality_notes=None,
+                       z_basis=None):
     """
-    v5.0 decision. `series` is the historical ratio series, `current` today's value.
+    v5.0 decision (z_basis "raw" or "log" picks the series the Z votes use; default from policy.
+    The other basis is always computed as a shadow: see "shadow" in the result). `series` is the historical ratio series, `current` today's value.
     `macro_mode` selects the regime tier; pass an Expansion string to run regime-neutral
     when the Macro Engine owns regime policy. `fundamentals` is an assess_fundamentals() dict
     (only consulted for DEEP_VALUE).
@@ -1716,17 +1747,24 @@ def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors
     regime = _regime_from_mode(macro_mode)
     hist = assess_valuation_history(series, report_freq)
     clean = series.replace([np.inf, -np.inf], np.nan).dropna()
-    std = clean.std()
-    z = (current - clean.mean()) / std if len(clean) >= MIN_DAILY_OBSERVATIONS and std and std == std else np.nan
-    rz, _, _ = calculate_robust_z_score(series, current)
+    z_basis = z_basis or Z_BASIS_DEFAULT
+    z_raw, rz_raw = compute_z_pair(series, current, "raw")
+    z_log, rz_log = compute_z_pair(series, current, "log")
+    z, rz = (z_log, rz_log) if z_basis == "log" else (z_raw, rz_raw)
     diag = calculate_distribution_diagnostics(series, current)
     if len(clean) < MIN_DAILY_OBSERVATIONS:
-        rz = pct = skew = np.nan
-        z = np.nan
+        pct = skew = np.nan
     else:
         pct, skew = diag["percentile"], diag["skewness"]
 
     verdict = classify_valuation_consensus(z, rz, pct, z_threshold, hist["sufficient"])
+    _alt = "raw" if z_basis == "log" else "log"
+    _az, _arz = (z_raw, rz_raw) if _alt == "raw" else (z_log, rz_log)
+    _alt_verdict = classify_valuation_consensus(_az, _arz, pct, z_threshold, hist["sufficient"])
+    _alt_signal = _alt_verdict["signal"]
+    _alt_mult = (INSUFFICIENT_MULT["core" if is_core else "tactical"] if _alt_signal == "INSUFFICIENT_VALUATION_HISTORY"
+                 else _state_multiplier("NORMAL" if _alt_signal == "CONFLICTING" else _alt_signal, is_core, regime, floors)
+                 * (CONFLICT_FACTOR if _alt_signal == "CONFLICTING" else 1.0))
     signal, reasons = verdict["signal"], []
     fund_status = (fundamentals or {}).get("status", "Not checked")
 
@@ -1777,6 +1815,10 @@ def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors
             "confidence_label": hist["confidence_label"], "z_score": z, "robust_z": rz,
             "percentile": pct, "skewness": skew, "fundamentals_status": fund_status, "reasons": reasons,
             "under_votes": verdict["under_votes"],
+            "z_basis": z_basis,
+            "z_raw": z_raw, "robust_z_raw": rz_raw, "z_log": z_log, "robust_z_log": rz_log,
+            "shadow": {"basis": _alt, "z": _az, "robust_z": _arz, "signal": _alt_signal,
+                       "multiplier_before_fundamentals": float(_alt_mult), "under_votes": _alt_verdict["under_votes"]},
             "fundamentals": fundamentals,
             "history_integrity": HISTORY_INTEGRITY,
             "history_meta": build_history_meta(series, report_freq, fx_note, data_quality_notes)}

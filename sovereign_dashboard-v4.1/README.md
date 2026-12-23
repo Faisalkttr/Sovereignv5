@@ -208,3 +208,18 @@ Use the "Verify entire grid" tab any time you edit `structural_grid.py`.
 - **7 Data layer:** `yf_data.py` is the one revenue finder, one statement fetcher, and one shared `yf.Ticker` per symbol (30 min). "Clear cached scan data" now clears Home's cache, every engine's `st.cache_data` and the shared tickers.
 - **5 Completeness:** every row shows "n of 3" engines. Conviction is the mean of engines that reported (no neutral-50 fill). A missing engine limits dollars through `DEPLOYMENT["missing_engine_caps"]` (valuation 0.0, expectations 0.50, quality 0.0).
 - **4 Caps and holdings:** `Engine Target $` -> `Capped Target $` (10% single position, then 15% layer and 25% section pro-rata among scanned tickers) -> `Recommended Buy $` = capped target minus the holdings you paste in the sidebar. Correlation limits and the cash buffer are still not applied.
+
+
+## v5.1 log-Z shadow mode (Valuation Engine)
+
+A raw Z on a price multiple has a floor at -mean/std, so a heavily de-rated name (e.g. NVO, LULU) can be
+mathematically unable to reach -2 sigma. v5.1 adds a log basis: `ln(ratio)` is taken first, then mean/std and
+median/MAD. The percentile vote is identical under both.
+
+- Policy default is `STATISTICAL["z_basis"] = "raw"` (no behaviour change; Home uses this default).
+- The Valuation page has a "Z-score basis" selector, a side-by-side comparison table (active vs shadow basis,
+  with the shadow signal and its pre-fundamentals multiplier) and applies the basis to the rolling and expanding charts.
+- The thresholds are the same +/-2.0 on both bases. That is a benchmark under validation, NOT calibrated:
+  a log Z of -2 is not economically a raw Z of -2. Test 1.5 / 1.75 / 2.0 / 2.25 for signal frequency across tickers
+  before switching the policy, and bump `POLICY_VERSION` when you do.
+- The percentile, distribution diagnostics and the v4.2.1 reference view are unchanged.
