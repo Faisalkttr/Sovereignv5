@@ -267,9 +267,8 @@ def test_persistently_empty_info_is_unusable_and_not_a_silent_default(monkeypatc
     stock = _FlakyStock([{}])
     info = ve._fetch_company_info(stock)
     assert not ve._info_is_usable("ZZZZ", info)
-    assert not ve._info_is_usable("ZZZZ", {"currency": "USD"})         # no sector or industry
-    assert ve._info_is_usable("ZZZZ", {"currency": "USD", "sector": "Financial Services"})
-    assert ve._info_is_usable("FNV", {"currency": "USD"})              # royalty override needs no sector
+    assert ve._info_is_usable("ZZZZ", {"currency": "USD"})             # sector missing is noted, not fatal
+    assert not ve._info_is_usable("ZZZZ", {"sector": "Technology"})    # no currency: the FX check cannot run
 
 
 def test_build_returns_error_and_error_is_not_cached(monkeypatch):
@@ -363,10 +362,32 @@ def test_static_fallback_gives_jpm_price_to_book(monkeypatch):
     assert sector == "FINANCIAL SERVICES" and model == "PB"
 
 
-def test_unknown_symbol_with_no_profile_is_unavailable_not_invented(monkeypatch):
+def test_unknown_symbol_with_nothing_at_all_is_unavailable(monkeypatch):
     _fresh(monkeypatch)
-    info, src = ve.resolve_company_profile(_FastInfoStock([{}]), "ZZZZ")
+    stock = _FlakyStock([{}])                        # no fast_info, search returns nothing
+    info, src = ve.resolve_company_profile(stock, "ZZZZ")
     assert src == "unavailable" and not ve._info_is_usable("ZZZZ", info)
+
+
+def test_unknown_symbol_gets_partial_profile_from_fast_info_and_search(monkeypatch):
+    _fresh(monkeypatch)
+
+    class _Search:
+        def __init__(self, *a, **k):
+            self.quotes = [{"symbol": "PANW", "sector": "Technology", "industry": "Software - Infrastructure"}]
+    monkeypatch.setattr(ve.yf, "Search", _Search, raising=False)
+    info, src = ve.resolve_company_profile(_FastInfoStock([{}]), "PANW")
+    assert src.startswith("partial profile")
+    assert info == {"currency": "USD", "sector": "Technology", "industry": "Software - Infrastructure"}
+    assert ve.determine_valuation_model("PANW", info)[1] == "PS"
+
+
+def test_partial_profile_without_sector_defaults_to_ps_not_information_technology(monkeypatch):
+    _fresh(monkeypatch)
+    info, src = ve.resolve_company_profile(_FastInfoStock([{}]), "PANW")
+    assert src.startswith("partial profile") and "sector" not in info
+    sector, model = ve.determine_valuation_model("PANW", info)
+    assert sector == "UNKNOWN" and model == "PS"
 
 
 def test_live_fast_info_currency_overrides_static(monkeypatch):

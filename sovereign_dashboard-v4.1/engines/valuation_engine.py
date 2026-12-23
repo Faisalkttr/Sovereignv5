@@ -299,7 +299,7 @@ def resolve_sector(info):
     if sector:
         return sector
 
-    return "INFORMATION TECHNOLOGY"
+    return "UNKNOWN"          # never silently relabel an unresolved sector as Information Technology
 
 
 def determine_valuation_model(ticker, info):
@@ -1925,16 +1925,33 @@ def resolve_company_profile(stock, ticker):
     if hit and time.time() - hit[0] < PROFILE_CACHE_TTL_SECONDS:
         return dict(hit[1]), "cached live profile"
     static = STATIC_PROFILES.get(key)
+    fast_currency = None
+    try:                                   # price-chart metadata: a different endpoint from .info
+        fast = stock.fast_info
+        fast_currency = fast.get("currency") if hasattr(fast, "get") else None
+    except Exception:
+        pass
     if static:
         merged = dict(static)
-        try:
-            fast = stock.fast_info
-            cur = fast.get("currency") if hasattr(fast, "get") else None
-            if cur:
-                merged["currency"] = cur          # live trading currency wins over the static one
-        except Exception:
-            pass
+        if fast_currency:
+            merged["currency"] = fast_currency      # live trading currency wins over the static one
         return merged, "static fallback"
+    # Build a partial profile from the lighter endpoints that still work when .info is blocked.
+    partial = {}
+    if fast_currency:
+        partial["currency"] = fast_currency
+    try:                                   # Yahoo search results carry sector and industry
+        for q in (yf.Search(key, max_results=3, news_count=0).quotes or []):
+            if str(q.get("symbol", "")).upper() == key:
+                for src, dst in (("sector", "sector"), ("sectorDisp", "sector"),
+                                 ("industry", "industry"), ("industryDisp", "industry")):
+                    if q.get(src) and not partial.get(dst):
+                        partial[dst] = q[src]
+                break
+    except Exception:
+        pass
+    if partial.get("currency"):
+        return partial, "partial profile (price metadata + search)"
     return info, "unavailable"
 
 
@@ -1944,14 +1961,10 @@ def _fetch_company_info(stock):
 
 
 def _info_is_usable(ticker, info):
-    """A profile is usable when it carries the trading currency and a sector/industry
-    (manual or royalty overrides only need the currency)."""
-    if not info or not info.get("currency"):
-        return False
-    t = str(ticker).upper()
-    if t in TICKER_MODEL_OVERRIDES or t in SPECIAL_VALUATION_MODELS:
-        return True
-    return bool(info.get("sector") or info.get("industry"))
+    """A profile is usable when it carries the trading currency. A missing sector is NOT a reason to
+    stop (the model then defaults to P/S, with a data-quality note); a missing currency is, because
+    without it the FX check cannot run at all."""
+    return bool(info and info.get("currency"))
 
 
 def _build_valuation_v2(ticker, years):
@@ -1981,13 +1994,25 @@ def _build_valuation_v2(ticker, years):
                 f"Company profile (sector, trading and statement currency) came from a {profile_source}, "
                 "because Yahoo's live profile was unavailable. Check it if the company changed sector or currency."
             )
+        _t = str(ticker).upper()
+        if (_t not in TICKER_MODEL_OVERRIDES and _t not in SPECIAL_VALUATION_MODELS
+                and not (info.get("sector") or info.get("industry"))):
+            data_quality_notes.append(
+                "SECTOR UNRESOLVED: Yahoo gave no sector or industry, so the default Price / Sales model was used. "
+                "Banks, insurers and REITs should be valued on book value or FFO: do not trust this ratio for them."
+            )
+        if info.get("currency") and not info.get("financialCurrency") and _t not in STATIC_PROFILES:
+            data_quality_notes.append(
+                "STATEMENT CURRENCY UNKNOWN: assumed equal to the trading currency. For a foreign company "
+                "listed as an ADR (reports in another currency) the ratio would be wrong."
+            )
         if not _info_is_usable(ticker, info):
             return (
                 None,
                 f"{ticker}: Yahoo returned no usable company profile (.info empty or missing currency/sector), "
-                "most likely because of rate limiting, and there is no cached or static profile for this symbol. "
-                "Refusing to guess the sector, valuation model or FX conversion from nothing. This result is "
-                "NOT cached: wait a minute and run again, or add the symbol to STATIC_PROFILES.",
+                "not even the trading currency could be read (profile, price metadata and search all failed), so the "
+                "FX check cannot run. This result is NOT cached: wait a minute and run again, or add the symbol "
+                "to STATIC_PROFILES.",
                 None,
                 "",
                 "UNKNOWN",

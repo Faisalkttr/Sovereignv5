@@ -16,3 +16,18 @@ def _clear_profile_cache():
     except Exception:
         pass
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_live_yahoo_search(monkeypatch):
+    """Profile resolution may call yf.Search; tests must never touch the network."""
+    try:
+        from engines import valuation_engine as ve
+
+        class _NoSearch:
+            def __init__(self, *a, **k):
+                self.quotes = []
+        monkeypatch.setattr(ve.yf, "Search", _NoSearch, raising=False)
+    except Exception:
+        pass
+    yield
