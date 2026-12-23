@@ -1513,9 +1513,11 @@ def _periods_per_year(report_freq):
 
 SHARE_JUMP_THRESHOLD = 0.10      # flag a >10% rise in the share count ...
 SHARE_JUMP_WINDOW_DAYS = 90      # ... within any 90-calendar-day window
+SHARE_JUMP_MAX_AGE_DAYS = 450    # only recent jumps matter: the revenue lag clears within ~12 months
 
 
-def detect_share_count_jump(shares, threshold=SHARE_JUMP_THRESHOLD, window_days=SHARE_JUMP_WINDOW_DAYS):
+def detect_share_count_jump(shares, threshold=SHARE_JUMP_THRESHOLD, window_days=SHARE_JUMP_WINDOW_DAYS,
+                            max_age_days=SHARE_JUMP_MAX_AGE_DAYS):
     """
     Largest rise in the share count over `window_days`, as {"change", "start", "end"}, or None when it
     is below `threshold`. Purely informational: a jump can be an acquisition paid in stock, a large
@@ -1531,6 +1533,8 @@ def detect_share_count_jump(shares, threshold=SHARE_JUMP_THRESHOLD, window_days=
         past.index = s.index
         change = (s / past - 1.0).replace([np.inf, -np.inf], np.nan).dropna()
         change = change[past.reindex(change.index).notna()]
+        if max_age_days is not None:
+            change = change[change.index >= s.index.max() - pd.Timedelta(days=max_age_days)]
         if change.empty or change.max() < threshold:
             return None
         end = change.idxmax()

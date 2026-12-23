@@ -417,3 +417,14 @@ def test_steady_or_shrinking_share_count_is_not_flagged():
     assert ve.detect_share_count_jump(pd.Series(np.linspace(1000, 1040, 900), index=idx)) is None  # slow creep
     assert ve.detect_share_count_jump(pd.Series([1000.0], index=idx[:1])) is None
     assert ve.detect_share_count_jump(pd.Series(dtype=float)) is None
+
+
+def test_old_share_jump_is_ignored_but_recent_one_is_flagged():
+    idx = pd.date_range("2021-01-01", "2026-12-01", freq="D")
+    old = pd.Series(100.0, index=idx)
+    old[old.index >= "2022-03-25"] = 126.0           # the RHHBY-shaped artefact, years ago
+    assert ve.detect_share_count_jump(old) is None
+    assert ve.detect_share_count_jump(old, max_age_days=None) is not None
+    recent = pd.Series(100.0, index=idx)
+    recent[recent.index >= "2026-02-11"] = 116.0
+    assert ve.detect_share_count_jump(recent) is not None
