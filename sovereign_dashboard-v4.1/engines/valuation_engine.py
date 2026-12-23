@@ -65,6 +65,7 @@ KEY DESIGN POINTS
 
 import re
 
+import threading
 import time
 import numpy as np
 import pandas as pd
@@ -1874,11 +1875,39 @@ def get_hardened_valuation_data_v2(ticker, years):
         return e.result
 
 
-INFO_RETRY_DELAYS = (0.0, 1.5, 4.0)   # seconds before each attempt at reading Yahoo's company profile
+INFO_RETRY_DELAYS = (0.0, 2.0)        # seconds before each attempt; kept short so retries do not feed a rate limit
+PROFILE_CACHE_TTL_SECONDS = 7 * 24 * 3600
+_PROFILE_CACHE = {}                   # ticker -> (timestamp, info): last LIVE profile that was complete
+_PROFILE_LOCK = threading.Lock()
+
+# Last-resort profiles, used ONLY when Yahoo's live profile is unavailable and no earlier live
+# profile is cached. They are labelled "static fallback" in the data-quality notes, so a stale
+# entry is visible. Edit freely: sector/industry as Yahoo spells them; currency = trading currency,
+# financialCurrency = statement currency (this is what keeps ADRs such as NVO FX-converted).
+STATIC_PROFILES = {
+    "NVDA": {"sector": "Technology", "industry": "Semiconductors", "currency": "USD", "financialCurrency": "USD"},
+    "MSFT": {"sector": "Technology", "industry": "Software - Infrastructure", "currency": "USD", "financialCurrency": "USD"},
+    "XOM": {"sector": "Energy", "industry": "Oil & Gas Integrated", "currency": "USD", "financialCurrency": "USD"},
+    "JPM": {"sector": "Financial Services", "industry": "Banks - Diversified", "currency": "USD", "financialCurrency": "USD"},
+    "LULU": {"sector": "Consumer Cyclical", "industry": "Apparel Retail", "currency": "USD", "financialCurrency": "USD"},
+    "NVO": {"sector": "Healthcare", "industry": "Drug Manufacturers - General", "currency": "USD", "financialCurrency": "DKK"},
+    "FNV": {"sector": "Basic Materials", "industry": "Gold", "currency": "USD", "financialCurrency": "USD"},
+}
 
 
-def _fetch_company_info(stock):
-    """Read stock.info with retries. An empty dict is a failure here, not an answer."""
+def _profile_complete(info):
+    return bool(info and info.get("currency") and (info.get("sector") or info.get("industry")))
+
+
+def resolve_company_profile(stock, ticker):
+    """
+    Returns (info, source). Order: live Yahoo .info (retried) -> last live profile cached in this
+    process (7 days) -> live pieces (fast_info currency) merged into a static fallback profile ->
+    whatever partial info we have. `source` is "live", "cached live profile" or "static fallback".
+    Sector and statement currency barely change, so a stale cached profile is safe; a missing
+    one is never invented.
+    """
+    key = str(ticker).upper().strip()
     info = {}
     for delay in INFO_RETRY_DELAYS:
         if delay:
@@ -1887,9 +1916,31 @@ def _fetch_company_info(stock):
             info = dict(stock.info or {})
         except Exception:
             info = {}
-        if info.get("currency") and (info.get("sector") or info.get("industry")):
-            return info
-    return info
+        if _profile_complete(info):
+            with _PROFILE_LOCK:
+                _PROFILE_CACHE[key] = (time.time(), dict(info))
+            return info, "live"
+    with _PROFILE_LOCK:
+        hit = _PROFILE_CACHE.get(key)
+    if hit and time.time() - hit[0] < PROFILE_CACHE_TTL_SECONDS:
+        return dict(hit[1]), "cached live profile"
+    static = STATIC_PROFILES.get(key)
+    if static:
+        merged = dict(static)
+        try:
+            fast = stock.fast_info
+            cur = fast.get("currency") if hasattr(fast, "get") else None
+            if cur:
+                merged["currency"] = cur          # live trading currency wins over the static one
+        except Exception:
+            pass
+        return merged, "static fallback"
+    return info, "unavailable"
+
+
+def _fetch_company_info(stock):
+    """Backwards-compatible shim: live profile only (retried)."""
+    return resolve_company_profile(stock, getattr(stock, "ticker", "") or "")[0]
 
 
 def _info_is_usable(ticker, info):
@@ -1924,13 +1975,19 @@ def _build_valuation_v2(ticker, years):
     try:
         stock = _get_ticker(ticker)
 
-        info = _fetch_company_info(stock)
+        info, profile_source = resolve_company_profile(stock, ticker)
+        if profile_source != "live" and _info_is_usable(ticker, info):
+            data_quality_notes.append(
+                f"Company profile (sector, trading and statement currency) came from a {profile_source}, "
+                "because Yahoo's live profile was unavailable. Check it if the company changed sector or currency."
+            )
         if not _info_is_usable(ticker, info):
             return (
                 None,
                 f"{ticker}: Yahoo returned no usable company profile (.info empty or missing currency/sector), "
-                "most likely because of rate limiting. Refusing to guess the sector, valuation model or FX "
-                "conversion from nothing. This result is NOT cached: wait a minute and run again.",
+                "most likely because of rate limiting, and there is no cached or static profile for this symbol. "
+                "Refusing to guess the sector, valuation model or FX conversion from nothing. This result is "
+                "NOT cached: wait a minute and run again, or add the symbol to STATIC_PROFILES.",
                 None,
                 "",
                 "UNKNOWN",

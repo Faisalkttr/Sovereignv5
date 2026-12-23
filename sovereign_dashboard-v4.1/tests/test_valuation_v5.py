@@ -266,9 +266,9 @@ def test_persistently_empty_info_is_unusable_and_not_a_silent_default(monkeypatc
     monkeypatch.setattr(ve, "INFO_RETRY_DELAYS", (0.0, 0.0))
     stock = _FlakyStock([{}])
     info = ve._fetch_company_info(stock)
-    assert not ve._info_is_usable("JPM", info)
-    assert not ve._info_is_usable("JPM", {"currency": "USD"})         # no sector or industry
-    assert ve._info_is_usable("JPM", {"currency": "USD", "sector": "Financial Services"})
+    assert not ve._info_is_usable("ZZZZ", info)
+    assert not ve._info_is_usable("ZZZZ", {"currency": "USD"})         # no sector or industry
+    assert ve._info_is_usable("ZZZZ", {"currency": "USD", "sector": "Financial Services"})
     assert ve._info_is_usable("FNV", {"currency": "USD"})              # royalty override needs no sector
 
 
@@ -276,11 +276,11 @@ def test_build_returns_error_and_error_is_not_cached(monkeypatch):
     monkeypatch.setattr(ve, "INFO_RETRY_DELAYS", (0.0,))
     stock = _FlakyStock([{}])
     monkeypatch.setattr(ve, "_get_ticker", lambda t: stock)
-    res = ve.get_hardened_valuation_data_v2("JPM", 5)
+    res = ve.get_hardened_valuation_data_v2("ZZZZ", 5)
     assert res[0] is None and "no usable company profile" in res[1]
     assert "NOT cached" in res[1]
     # a second call must hit Yahoo again (failures are not cached)
-    ve.get_hardened_valuation_data_v2("JPM", 5)
+    ve.get_hardened_valuation_data_v2("ZZZZ", 5)
     assert stock.calls >= 2
 
 
@@ -323,3 +323,53 @@ def test_decision_uses_reports_observed_for_pb():
                                report_freq="annual (historical book-value series)", reports_observed=9)
     assert d0["signal"] == "INSUFFICIENT_VALUATION_HISTORY" and d0["multiplier"] == 0.0
     assert d1["signal"] != "INSUFFICIENT_VALUATION_HISTORY"
+
+
+# ---- profile fallbacks: Yahoo rate-limits must not take the engine down or invent data -----------
+class _FastInfoStock(_FlakyStock):
+    def __init__(self, infos, currency="USD"):
+        super().__init__(infos)
+        self.fast_info = {"currency": currency}
+
+
+def _fresh(monkeypatch):
+    monkeypatch.setattr(ve, "INFO_RETRY_DELAYS", (0.0, 0.0))
+    ve._PROFILE_CACHE.clear()
+
+
+def test_live_profile_is_used_and_remembered(monkeypatch):
+    _fresh(monkeypatch)
+    good = {"currency": "USD", "sector": "Energy", "industry": "Oil & Gas Integrated", "financialCurrency": "USD"}
+    info, src = ve.resolve_company_profile(_FastInfoStock([good]), "XOM")
+    assert src == "live" and info["sector"] == "Energy"
+    # later Yahoo fails: the remembered live profile is used
+    info2, src2 = ve.resolve_company_profile(_FastInfoStock([{}]), "XOM")
+    assert src2 == "cached live profile" and info2["sector"] == "Energy"
+
+
+def test_static_fallback_keeps_nvo_fx_conversion(monkeypatch):
+    _fresh(monkeypatch)
+    info, src = ve.resolve_company_profile(_FastInfoStock([{}]), "NVO")
+    assert src == "static fallback"
+    assert info["currency"] == "USD" and info["financialCurrency"] == "DKK"
+    assert ve._info_is_usable("NVO", info)
+    assert ve.resolve_sector(info) != "INFORMATION TECHNOLOGY"
+
+
+def test_static_fallback_gives_jpm_price_to_book(monkeypatch):
+    _fresh(monkeypatch)
+    info, _ = ve.resolve_company_profile(_FastInfoStock([{}]), "JPM")
+    sector, model = ve.determine_valuation_model("JPM", info)
+    assert sector == "FINANCIAL SERVICES" and model == "PB"
+
+
+def test_unknown_symbol_with_no_profile_is_unavailable_not_invented(monkeypatch):
+    _fresh(monkeypatch)
+    info, src = ve.resolve_company_profile(_FastInfoStock([{}]), "ZZZZ")
+    assert src == "unavailable" and not ve._info_is_usable("ZZZZ", info)
+
+
+def test_live_fast_info_currency_overrides_static(monkeypatch):
+    _fresh(monkeypatch)
+    info, _ = ve.resolve_company_profile(_FastInfoStock([{}], currency="EUR"), "NVO")
+    assert info["currency"] == "EUR"
