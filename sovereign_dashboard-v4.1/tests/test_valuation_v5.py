@@ -240,3 +240,45 @@ def test_decision_default_is_raw_and_shadow_shows_log():
     assert d_log["z_raw"] == d_raw["z_score"] and d_raw["z_log"] == d_log["z_score"]
     # percentile is basis-independent
     assert d_raw["percentile"] == d_log["percentile"]
+
+
+# ---- empty Yahoo profile must fail loudly, not default to Information Technology ----------------
+class _FlakyStock:
+    def __init__(self, infos):
+        self._infos = list(infos)
+        self.calls = 0
+
+    @property
+    def info(self):
+        self.calls += 1
+        return self._infos.pop(0) if len(self._infos) > 1 else self._infos[0]
+
+
+def test_empty_info_is_retried_then_recovered(monkeypatch):
+    monkeypatch.setattr(ve, "INFO_RETRY_DELAYS", (0.0, 0.0, 0.0))
+    good = {"currency": "USD", "sector": "Healthcare", "financialCurrency": "DKK"}
+    stock = _FlakyStock([{}, {}, good])
+    assert ve._fetch_company_info(stock) == good
+    assert stock.calls == 3
+
+
+def test_persistently_empty_info_is_unusable_and_not_a_silent_default(monkeypatch):
+    monkeypatch.setattr(ve, "INFO_RETRY_DELAYS", (0.0, 0.0))
+    stock = _FlakyStock([{}])
+    info = ve._fetch_company_info(stock)
+    assert not ve._info_is_usable("JPM", info)
+    assert not ve._info_is_usable("JPM", {"currency": "USD"})         # no sector or industry
+    assert ve._info_is_usable("JPM", {"currency": "USD", "sector": "Financial Services"})
+    assert ve._info_is_usable("FNV", {"currency": "USD"})              # royalty override needs no sector
+
+
+def test_build_returns_error_and_error_is_not_cached(monkeypatch):
+    monkeypatch.setattr(ve, "INFO_RETRY_DELAYS", (0.0,))
+    stock = _FlakyStock([{}])
+    monkeypatch.setattr(ve, "_get_ticker", lambda t: stock)
+    res = ve.get_hardened_valuation_data_v2("JPM", 5)
+    assert res[0] is None and "no usable company profile" in res[1]
+    assert "NOT cached" in res[1]
+    # a second call must hit Yahoo again (failures are not cached)
+    ve.get_hardened_valuation_data_v2("JPM", 5)
+    assert stock.calls >= 2

@@ -65,6 +65,7 @@ KEY DESIGN POINTS
 
 import re
 
+import time
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -1857,6 +1858,35 @@ def get_hardened_valuation_data_v2(ticker, years):
         return e.result
 
 
+INFO_RETRY_DELAYS = (0.0, 1.5, 4.0)   # seconds before each attempt at reading Yahoo's company profile
+
+
+def _fetch_company_info(stock):
+    """Read stock.info with retries. An empty dict is a failure here, not an answer."""
+    info = {}
+    for delay in INFO_RETRY_DELAYS:
+        if delay:
+            time.sleep(delay)
+        try:
+            info = dict(stock.info or {})
+        except Exception:
+            info = {}
+        if info.get("currency") and (info.get("sector") or info.get("industry")):
+            return info
+    return info
+
+
+def _info_is_usable(ticker, info):
+    """A profile is usable when it carries the trading currency and a sector/industry
+    (manual or royalty overrides only need the currency)."""
+    if not info or not info.get("currency"):
+        return False
+    t = str(ticker).upper()
+    if t in TICKER_MODEL_OVERRIDES or t in SPECIAL_VALUATION_MODELS:
+        return True
+    return bool(info.get("sector") or info.get("industry"))
+
+
 def _build_valuation_v2(ticker, years):
     """
     Sovereign Valuation Engine v4.2 data pipeline (uncached builder).
@@ -1878,10 +1908,18 @@ def _build_valuation_v2(ticker, years):
     try:
         stock = _get_ticker(ticker)
 
-        try:
-            info = stock.info or {}
-        except Exception:
-            info = {}
+        info = _fetch_company_info(stock)
+        if not _info_is_usable(ticker, info):
+            return (
+                None,
+                f"{ticker}: Yahoo returned no usable company profile (.info empty or missing currency/sector), "
+                "most likely because of rate limiting. Refusing to guess the sector, valuation model or FX "
+                "conversion from nothing. This result is NOT cached: wait a minute and run again.",
+                None,
+                "",
+                "UNKNOWN",
+                "UNKNOWN",
+            )
 
         sector, requested_model = determine_valuation_model(ticker, info)
         valuation_model = requested_model
