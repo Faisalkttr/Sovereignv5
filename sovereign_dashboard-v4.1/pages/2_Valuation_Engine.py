@@ -618,11 +618,12 @@ if _analysis_ready:
         try:
             _v5_probe = valuation_engine.valuation_decision(
                 ratio_series, current_ratio, is_core, z_threshold, macro_mode, floors_config, report_freq=report_freq,
-                z_basis=z_basis)
+                z_basis=z_basis, reports_observed=df_data.attrs.get("reports_observed"))
             _fund = valuation_engine.get_fundamental_cross_check(ticker_input) if valuation_engine.needs_fundamental_check(_v5_probe) else None
             v5 = valuation_engine.valuation_decision(
                 ratio_series, current_ratio, is_core, z_threshold, macro_mode, floors_config,
-                report_freq=report_freq, fundamentals=_fund, z_basis=z_basis)
+                report_freq=report_freq, fundamentals=_fund, z_basis=z_basis,
+                reports_observed=df_data.attrs.get("reports_observed"))
             st.markdown("## 🧭 v5.0 Consensus Decision")
             st.caption("This is the verdict Home.py uses. The v4.2.1 view further down is kept as a reference only.")
             _badge = f"### {v5['status']}"
@@ -642,7 +643,7 @@ if _analysis_ready:
                       f"{allocation_multiplier:.2f}x")
             c3.metric("History Confidence", v5["confidence_label"],
                       help=f"{v5['history']['n_obs']} daily points, ~{v5['history']['independent_obs']:.0f} "
-                           "independent reporting periods")
+                           f"independent reporting periods ({v5['history'].get('reports_observed')} distinct reports measured)")
             c4.metric("Fundamental Cross-check", v5["fundamentals_status"])
             d1, d2, d3 = st.columns(3)
             d1.metric("v5 Deployment (of base tranche)", f"{base_tranche * v5['multiplier']:,.2f}")

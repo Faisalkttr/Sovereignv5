@@ -1510,7 +1510,17 @@ def _periods_per_year(report_freq):
     return 4 if "quarter" in f else 1
 
 
-def assess_valuation_history(series, report_freq="quarterly", pit_basis="estimated"):
+def count_distinct_reports(df_daily):
+    """Distinct denominator values (revenue TTM / book value) actually present across the daily
+    series: a measured count of independent reports, as opposed to the assumed span x periods/yr."""
+    for col in ("Revenue_TTM", "Book_Value_Historical"):
+        if col in df_daily.columns:
+            vals = df_daily[col].replace([np.inf, -np.inf], np.nan).dropna()
+            return int(vals.round(2).nunique()) if len(vals) else 0
+    return None
+
+
+def assess_valuation_history(series, report_freq="quarterly", pit_basis="estimated", reports_observed=None):
     """
     Evidence behind the historical distribution. Returns n_obs (daily points),
     span_years, independent_obs (span x reporting periods/yr), confidence_label,
@@ -1528,6 +1538,11 @@ def assess_valuation_history(series, report_freq="quarterly", pit_basis="estimat
         except Exception:
             span = n / 252.0
     independent = float(span * _periods_per_year(report_freq)) if span == span else 0.0
+    # A mixed quarterly + annual denominator series (e.g. P/B) is labelled "annual", which assumes
+    # one report a year and can understate the evidence. The measured number of distinct reports
+    # can only RAISE the estimate, never lower it (a deliberate, conservative-in-one-direction rule).
+    if reports_observed is not None and reports_observed > independent:
+        independent = float(reports_observed)
     label = "Insufficient"
     for floor, name in HISTORY_CONFIDENCE_BANDS:
         if independent >= floor:
@@ -1536,7 +1551,8 @@ def assess_valuation_history(series, report_freq="quarterly", pit_basis="estimat
     if n < MIN_DAILY_OBSERVATIONS:
         label = "Insufficient"
     return {"n_obs": n, "span_years": span, "independent_obs": independent,
-            "confidence_label": label, "sufficient": label != "Insufficient", "pit_basis": pit_basis}
+            "confidence_label": label, "sufficient": label != "Insufficient", "pit_basis": pit_basis,
+            "reports_observed": reports_observed}
 
 
 Z_BASES = ("raw", "log")
@@ -1734,7 +1750,7 @@ _STATE_LABELS = {
 
 def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors,
                        report_freq="quarterly", fundamentals=None, fx_note="", data_quality_notes=None,
-                       z_basis=None):
+                       z_basis=None, reports_observed=None):
     """
     v5.0 decision (z_basis "raw" or "log" picks the series the Z votes use; default from policy.
     The other basis is always computed as a shadow: see "shadow" in the result). `series` is the historical ratio series, `current` today's value.
@@ -1746,7 +1762,7 @@ def valuation_decision(series, current, is_core, z_threshold, macro_mode, floors
     confidence_label, z_score, robust_z, percentile, skewness, fundamentals_status, reasons.
     """
     regime = _regime_from_mode(macro_mode)
-    hist = assess_valuation_history(series, report_freq)
+    hist = assess_valuation_history(series, report_freq, reports_observed=reports_observed)
     clean = series.replace([np.inf, -np.inf], np.nan).dropna()
     z_basis = z_basis or Z_BASIS_DEFAULT
     z_raw, rz_raw = compute_z_pair(series, current, "raw")
@@ -2428,6 +2444,7 @@ def _build_valuation_v2(ticker, years):
         df_daily.attrs["sector"] = sector
         df_daily.attrs["valuation_model"] = valuation_model
         df_daily.attrs["data_quality_notes"] = data_quality_notes
+        df_daily.attrs["reports_observed"] = count_distinct_reports(df_daily)
 
         return (
             df_daily,

@@ -341,6 +341,7 @@ def _compute_engine_metrics(
             probe = valuation_engine.valuation_decision(
                 ps, current_ps, core_for_valuation, z_threshold, valuation_regime_mode,
                 dict(floors_cfg), report_freq=report_freq, fx_note=fx_note,
+                reports_observed=df_data.attrs.get("reports_observed"),
                 data_quality_notes=df_data.attrs.get("data_quality_notes"))
             fundamentals = None
             if valuation_engine.needs_fundamental_check(probe):   # extra Yahoo fetch only where it can change the outcome
@@ -348,6 +349,7 @@ def _compute_engine_metrics(
             dec = valuation_engine.valuation_decision(
                 ps, current_ps, core_for_valuation, z_threshold, valuation_regime_mode,
                 dict(floors_cfg), report_freq=report_freq, fundamentals=fundamentals, fx_note=fx_note,
+                reports_observed=df_data.attrs.get("reports_observed"),
                 data_quality_notes=df_data.attrs.get("data_quality_notes"))
             row["Valuation Status"] = dec["status"]
             row["Valuation Multiplier"] = dec["multiplier"]

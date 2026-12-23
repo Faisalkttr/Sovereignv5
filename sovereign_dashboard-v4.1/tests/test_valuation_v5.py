@@ -282,3 +282,44 @@ def test_build_returns_error_and_error_is_not_cached(monkeypatch):
     # a second call must hit Yahoo again (failures are not cached)
     ve.get_hardened_valuation_data_v2("JPM", 5)
     assert stock.calls >= 2
+
+
+# ---- P/B history confidence: measured reports can raise, never lower, the estimate ---------------
+def _five_year_series():
+    idx = pd.date_range("2021-12-23", periods=1253, freq="D")      # ~3.4y of calendar days; extend:
+    idx = pd.date_range("2021-12-23", "2026-12-22", freq="D")
+    return pd.Series(np.linspace(1.0, 2.0, len(idx)), index=idx)
+
+
+def test_annual_label_with_mixed_quarterly_history_is_not_insufficient():
+    s = _five_year_series()
+    assumed = ve.assess_valuation_history(s, "annual (historical book-value series)")
+    assert assumed["confidence_label"] == "Insufficient"          # 5y x 1/yr = 5 < 6: the old JPM result
+    measured = ve.assess_valuation_history(s, "annual (historical book-value series)", reports_observed=9)
+    assert measured["confidence_label"] == "Low" and measured["sufficient"]
+    assert measured["independent_obs"] == 9.0
+
+
+def test_measured_count_never_lowers_the_estimate():
+    s = _five_year_series()
+    q = ve.assess_valuation_history(s, "quarterly (extended)")
+    assert q["independent_obs"] >= 19
+    same = ve.assess_valuation_history(s, "quarterly (extended)", reports_observed=7)
+    assert same["independent_obs"] == q["independent_obs"]
+
+
+def test_count_distinct_reports_reads_the_denominator_column():
+    idx = pd.date_range("2024-01-01", periods=400)
+    df = pd.DataFrame({"Book_Value_Historical": np.repeat([100.0, 101.0, 102.5, 104.0], 100)}, index=idx)
+    assert ve.count_distinct_reports(df) == 4
+    assert ve.count_distinct_reports(pd.DataFrame({"x": [1, 2]})) is None
+
+
+def test_decision_uses_reports_observed_for_pb():
+    s = _five_year_series()
+    d0 = ve.valuation_decision(s, 1.5, False, 2.0, MODES["expansion"], FLOORS,
+                               report_freq="annual (historical book-value series)")
+    d1 = ve.valuation_decision(s, 1.5, False, 2.0, MODES["expansion"], FLOORS,
+                               report_freq="annual (historical book-value series)", reports_observed=9)
+    assert d0["signal"] == "INSUFFICIENT_VALUATION_HISTORY" and d0["multiplier"] == 0.0
+    assert d1["signal"] != "INSUFFICIENT_VALUATION_HISTORY"
