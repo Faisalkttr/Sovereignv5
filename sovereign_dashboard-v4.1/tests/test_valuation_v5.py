@@ -394,3 +394,26 @@ def test_live_fast_info_currency_overrides_static(monkeypatch):
     _fresh(monkeypatch)
     info, _ = ve.resolve_company_profile(_FastInfoStock([{}], currency="EUR"), "NVO")
     assert info["currency"] == "EUR"
+
+
+# ---- share-count jump flag (informational only) --------------------------------------------------
+def _shares(values_by_date):
+    idx = pd.to_datetime(list(values_by_date))
+    return pd.Series(list(values_by_date.values()), index=idx, dtype=float)
+
+
+def test_share_jump_detected_after_stock_funded_acquisition():
+    idx = pd.date_range("2025-06-01", "2026-12-01", freq="D")
+    s = pd.Series(709.0, index=idx)
+    s[s.index >= "2026-02-11"] = 821.0              # +15.8%, the PANW-shaped step
+    j = ve.detect_share_count_jump(s)
+    assert j and 0.15 < j["change"] < 0.17
+    assert pd.Timestamp("2026-02-11") <= pd.Timestamp(j["end"]) <= pd.Timestamp("2026-05-15")
+
+
+def test_steady_or_shrinking_share_count_is_not_flagged():
+    idx = pd.date_range("2024-01-01", periods=900, freq="D")
+    assert ve.detect_share_count_jump(pd.Series(np.linspace(1000, 900, 900), index=idx)) is None   # buybacks
+    assert ve.detect_share_count_jump(pd.Series(np.linspace(1000, 1040, 900), index=idx)) is None  # slow creep
+    assert ve.detect_share_count_jump(pd.Series([1000.0], index=idx[:1])) is None
+    assert ve.detect_share_count_jump(pd.Series(dtype=float)) is None

@@ -1511,6 +1511,35 @@ def _periods_per_year(report_freq):
     return 4 if "quarter" in f else 1
 
 
+SHARE_JUMP_THRESHOLD = 0.10      # flag a >10% rise in the share count ...
+SHARE_JUMP_WINDOW_DAYS = 90      # ... within any 90-calendar-day window
+
+
+def detect_share_count_jump(shares, threshold=SHARE_JUMP_THRESHOLD, window_days=SHARE_JUMP_WINDOW_DAYS):
+    """
+    Largest rise in the share count over `window_days`, as {"change", "start", "end"}, or None when it
+    is below `threshold`. Purely informational: a jump can be an acquisition paid in stock, a large
+    issuance, or an unadjusted split, and in the first case the revenue denominator lags the new shares.
+    """
+    try:
+        s = shares.dropna()
+        s = s[s > 0]
+        if len(s) < 2:
+            return None
+        s = s[~s.index.duplicated(keep="last")].sort_index()
+        past = s.reindex(s.index - pd.Timedelta(days=window_days), method="ffill")
+        past.index = s.index
+        change = (s / past - 1.0).replace([np.inf, -np.inf], np.nan).dropna()
+        change = change[past.reindex(change.index).notna()]
+        if change.empty or change.max() < threshold:
+            return None
+        end = change.idxmax()
+        return {"change": float(change.max()), "end": end,
+                "start": end - pd.Timedelta(days=window_days)}
+    except Exception:
+        return None
+
+
 def count_distinct_reports(df_daily):
     """Distinct denominator values (revenue TTM / book value) actually present across the daily
     series: a measured count of independent reports, as opposed to the assumed span x periods/yr."""
@@ -2128,6 +2157,16 @@ def _build_valuation_v2(ticker, years):
             )
 
         df_daily["Market_Cap"] = df_daily["Close"] * df_daily["Shares"]
+
+        _jump = detect_share_count_jump(df_daily["Shares"])
+        if _jump:
+            data_quality_notes.append(
+                f"SHARE COUNT JUMP: shares rose {_jump['change']:.0%} within 90 days (to "
+                f"{pd.Timestamp(_jump['end']).date()}). That can be an acquisition paid in stock, a large issuance or an "
+                "unadjusted split. After a stock-funded acquisition the trailing revenue lags the new shares, which "
+                "temporarily inflates Price / Sales. The verdict still uses the reported ratio."
+            )
+        df_daily.attrs["share_jump"] = _jump
 
         # ------------------------------------------------------------------
         # FX normalization setup

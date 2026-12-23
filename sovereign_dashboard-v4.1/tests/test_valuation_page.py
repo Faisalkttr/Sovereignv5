@@ -63,3 +63,26 @@ def test_basis_comparison_table_is_shown(monkeypatch):
     sel.set_value("log").run()
     assert not at.exception
     assert any("log (active)" in str(t.value.values) for t in at.table)
+
+
+def test_pro_forma_ps_is_shown_but_never_changes_the_verdict(monkeypatch):
+    idx = pd.date_range("2020-01-01", periods=1600)
+    rng = np.random.default_rng(5)
+    ps = pd.Series(8.0 + rng.normal(0, 0.3, 1600), index=idx)
+    df = pd.DataFrame({"PS_Ratio": ps, "Market_Cap": 8.0 * 1.0e9 * np.ones(1600), "Revenue_TTM": 1.0e9 * np.ones(1600)})
+    df.attrs.update({"sector": "TECHNOLOGY", "valuation_model": "PS"})
+    monkeypatch.setattr(valuation_engine, "get_hardened_valuation_data_v2",
+                        lambda t, y: (df, None, "quarterly", "", "TECHNOLOGY", "PS"))
+    at = AppTest.from_file("../pages/2_Valuation_Engine.py", default_timeout=60)
+    at.run()
+    at.button(key="val_run_btn").click().run()
+    assert not at.exception
+    before = [(i.value) for i in at.info] + [(w.value) for w in at.warning] + [(e.value) for e in at.error]
+    at.number_input(key="val_proforma_revenue").set_value(1.25e9).run()
+    assert not at.exception
+    labels = [m.label for m in at.metric]
+    assert "Pro forma P/S (estimate)" in labels and "Reported P/S (drives the verdict)" in labels
+    after = [(i.value) for i in at.info] + [(w.value) for w in at.warning] + [(e.value) for e in at.error]
+    assert before == after          # the badge and every verdict-bearing message is unchanged
+    pf = [m for m in at.metric if m.label == "Pro forma P/S (estimate)"][0]
+    assert pf.value == "6.40x"

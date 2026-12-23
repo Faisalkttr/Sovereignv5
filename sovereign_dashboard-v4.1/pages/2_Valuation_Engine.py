@@ -612,6 +612,34 @@ if _analysis_ready:
                 for note in dq_notes:
                     st.markdown(f"- {note}")
 
+        # Optional supplementary metric: never feeds the verdict or Home.py.
+        if valuation_model == "PS":
+            with st.expander("🧮 Pro forma Price / Sales (optional estimate, does not change the verdict)",
+                             expanded=bool(df_data.attrs.get("share_jump"))):
+                st.caption("Use after a stock-funded acquisition, when trailing revenue has not yet absorbed the "
+                           "acquired business. Enter your own estimate of fully annualised revenue, in the same "
+                           "currency as the market cap shown above. Yahoo does not supply this.")
+                _pf_rev = st.number_input("Pro forma annualised revenue", min_value=0.0, value=0.0, step=1.0e8,
+                                          format="%.0f", key="val_proforma_revenue")
+                try:
+                    _mcap_now = float(df_data["Market_Cap"].dropna().iloc[-1])
+                    _rev_now = float(df_data["Revenue_TTM"].dropna().iloc[-1])
+                    _rep_ps = _mcap_now / _rev_now if _rev_now > 0 else float("nan")
+                except Exception:
+                    _mcap_now = _rev_now = _rep_ps = float("nan")
+                if _pf_rev > 0 and _mcap_now == _mcap_now:
+                    _pf_ps = _mcap_now / _pf_rev
+                    _pf_pct = float((ratio_series <= _pf_ps).mean() * 100.0)
+                    p1, p2, p3 = st.columns(3)
+                    p1.metric("Reported P/S (drives the verdict)", f"{_rep_ps:.2f}x")
+                    p2.metric("Pro forma P/S (estimate)", f"{_pf_ps:.2f}x",
+                              delta=f"{_pf_ps - _rep_ps:+.2f}x vs reported", delta_color="off")
+                    p3.metric("Pro forma percentile in own history", f"{_pf_pct:.1f}",
+                              help="Where the pro forma ratio would rank inside the same reported-P/S history.")
+                    st.caption("ESTIMATE based on your input. The v5 decision above still uses the reported ratio.")
+                else:
+                    st.caption(f"Reported P/S now: {_rep_ps:.2f}x (market cap {_mcap_now:,.0f} / trailing revenue {_rev_now:,.0f}).")
+
         # --------------------------------------------------------------
         # v5.0 consensus decision: THE verdict (this is what Home.py uses)
         # --------------------------------------------------------------
