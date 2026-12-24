@@ -2085,6 +2085,8 @@ def _build_valuation_v2(ticker, years):
             )
         except Exception:
             shares = pd.Series(dtype=float)
+        if shares is None:                 # yfinance returns None (not an empty Series) for ETFs and some ADRs
+            shares = pd.Series(dtype=float)
 
         if not shares.empty:
             shares_series = shares.sort_index()

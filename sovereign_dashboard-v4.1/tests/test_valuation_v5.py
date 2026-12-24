@@ -48,8 +48,10 @@ def test_independent_observations_not_daily_count():
     s = series(1600)  # ~4.4 years
     q = ve.assess_valuation_history(s, "quarterly")
     a = ve.assess_valuation_history(s, "annual (latest FFO anchor)")
-    assert q["confidence_label"] == "High" and a["confidence_label"] == "Insufficient"
-    assert q["independent_obs"] > 4 * a["independent_obs"] * 0.99
+    short = ve.assess_valuation_history(series(1000), "annual (latest FFO anchor)")   # ~2.7y: 2.7 periods
+    assert q["confidence_label"] == "High" and a["confidence_label"] == "Low"        # ~4.4y annual: 4 periods
+    assert short["confidence_label"] == "Insufficient"
+    assert q["independent_obs"] > 0.99 * 4 * a["independent_obs"]
     assert q["pit_basis"] == "estimated"
     assert ve.assess_valuation_history(series(25), "quarterly")["confidence_label"] == "Insufficient"
 
@@ -285,15 +287,21 @@ def test_build_returns_error_and_error_is_not_cached(monkeypatch):
 
 # ---- P/B history confidence: measured reports can raise, never lower, the estimate ---------------
 def _five_year_series():
-    idx = pd.date_range("2021-12-23", periods=1253, freq="D")      # ~3.4y of calendar days; extend:
     idx = pd.date_range("2021-12-23", "2026-12-22", freq="D")
     return pd.Series(np.linspace(1.0, 2.0, len(idx)), index=idx)
 
 
+def _three_year_series():
+    idx = pd.date_range("2023-12-23", "2026-12-22", freq="D")
+    return pd.Series(np.linspace(1.0, 2.0, len(idx)), index=idx)
+
+
 def test_annual_label_with_mixed_quarterly_history_is_not_insufficient():
-    s = _five_year_series()
+    s = _three_year_series()
     assumed = ve.assess_valuation_history(s, "annual (historical book-value series)")
-    assert assumed["confidence_label"] == "Insufficient"          # 5y x 1/yr = 5 < 6: the old JPM result
+    assert assumed["confidence_label"] == "Insufficient"          # 3y x 1/yr = 3 < 4
+    five = ve.assess_valuation_history(_five_year_series(), "annual (historical book-value series)")
+    assert five["confidence_label"] == "Low"                      # 5 annual points now score Low, not 0.0x
     measured = ve.assess_valuation_history(s, "annual (historical book-value series)", reports_observed=9)
     assert measured["confidence_label"] == "Low" and measured["sufficient"]
     assert measured["independent_obs"] == 9.0
@@ -315,7 +323,7 @@ def test_count_distinct_reports_reads_the_denominator_column():
 
 
 def test_decision_uses_reports_observed_for_pb():
-    s = _five_year_series()
+    s = _three_year_series()
     d0 = ve.valuation_decision(s, 1.5, False, 2.0, MODES["expansion"], FLOORS,
                                report_freq="annual (historical book-value series)")
     d1 = ve.valuation_decision(s, 1.5, False, 2.0, MODES["expansion"], FLOORS,
@@ -428,3 +436,34 @@ def test_old_share_jump_is_ignored_but_recent_one_is_flagged():
     recent = pd.Series(100.0, index=idx)
     recent[recent.index >= "2026-02-11"] = 116.0
     assert ve.detect_share_count_jump(recent) is not None
+
+
+def test_scan_shape_five_annual_periods_is_low_confidence_not_zero():
+    """The 23 Dec scan: ~1254 daily points but ~5 annual periods used to read Insufficient (0.0x) for ~45 of 51 names."""
+    s = _five_year_series()
+    d = ve.valuation_decision(s, 1.5, False, 2.0, MODES["expansion"], FLOORS, report_freq="annual (trailing)")
+    assert d["signal"] != "INSUFFICIENT_VALUATION_HISTORY"
+    assert d["confidence_label"] == "Low" and d["multiplier"] > 0.0
+
+
+def test_get_shares_full_returning_none_does_not_crash_the_build(monkeypatch):
+    """ISDE.L (an ETF) failed with: 'NoneType' object has no attribute 'empty'."""
+    idx = pd.date_range("2021-12-01", periods=1300, freq="B")
+
+    class _Etf:
+        ticker = "ISDE.L"
+        info = {"currency": "GBP", "sector": "Industrials", "industry": "Aerospace", "quoteType": "ETF"}
+        fast_info = {"currency": "GBP"}
+
+        def history(self, **k):
+            return pd.DataFrame({"Close": np.linspace(20, 30, 1300)}, index=idx)
+
+        def get_shares_full(self, **k):
+            return None
+
+        def __getattr__(self, name):
+            return None
+    monkeypatch.setattr(ve, "_get_ticker", lambda t: _Etf())
+    monkeypatch.setattr(ve, "INFO_RETRY_DELAYS", (0.0,))
+    err = ve._build_valuation_v2("ISDE.L", 5)[1]
+    assert "NoneType" not in str(err)

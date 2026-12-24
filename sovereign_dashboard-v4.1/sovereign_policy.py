@@ -10,7 +10,7 @@ policy that produced them.
 """
 import numpy as np
 
-POLICY_VERSION = "2026.12-v5.0"
+POLICY_VERSION = "2026.12-v5.1"
 
 # 1. Statistical classification thresholds (Valuation Engine)
 STATISTICAL = {
@@ -30,7 +30,10 @@ STATISTICAL = {
 # 2. Data-confidence requirements
 DATA_CONFIDENCE = {
     # (minimum independent reporting periods, label)
-    "history_bands": [(16, "High"), (10, "Moderate"), (6, "Low"), (-np.inf, "Insufficient")],
+    # v5.1: the Low floor moved from 6 to 4. Yahoo supplies about five annual statements, so a 5-year
+    # lookback on an annual-only name can never exceed ~5 independent periods; a floor of 6 made
+    # roughly nine in ten names unscoreable (0.0x). Low keeps the 0.75 haircut below.
+    "history_bands": [(16, "High"), (10, "Moderate"), (4, "Low"), (-np.inf, "Insufficient")],
     "low_confidence_factor": 0.75,
 }
 
