@@ -88,7 +88,7 @@ with tab_concentration:
                   annotation_text=f"Section limit ({max_section:.0%})")
     fig.update_layout(height=320, margin=dict(l=10, r=40, t=10, b=10), xaxis_tickformat=".0%",
                        xaxis_title="Target weight", showlegend=False)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     if result["position_breaches"]:
         st.subheader("🔴 Position breaches")
@@ -96,7 +96,7 @@ with tab_concentration:
             weight=lambda d: d["weight"].map(lambda x: f"{x:.2%}"),
             limit=lambda d: d["limit"].map(lambda x: f"{x:.2%}"),
             excess=lambda d: d["excess"].map(lambda x: f"{x:.2%}"),
-        ), use_container_width=True, hide_index=True)
+        ), width="stretch", hide_index=True)
 
     if result["layer_breaches"]:
         st.subheader("🔴 Layer breaches")
@@ -104,7 +104,7 @@ with tab_concentration:
             weight=lambda d: d["weight"].map(lambda x: f"{x:.2%}"),
             limit=lambda d: d["limit"].map(lambda x: f"{x:.2%}"),
             excess=lambda d: d["excess"].map(lambda x: f"{x:.2%}"),
-        ), use_container_width=True, hide_index=True)
+        ), width="stretch", hide_index=True)
 
     if result["section_breaches"]:
         st.subheader("🔴 Section breaches")
@@ -112,19 +112,19 @@ with tab_concentration:
             weight=lambda d: d["weight"].map(lambda x: f"{x:.2%}"),
             limit=lambda d: d["limit"].map(lambda x: f"{x:.2%}"),
             excess=lambda d: d["excess"].map(lambda x: f"{x:.2%}"),
-        ), use_container_width=True, hide_index=True)
+        ), width="stretch", hide_index=True)
 
     if not result["weights_sum_ok"]:
         st.error(f"Grid weights sum to {result['total_weight']:.2%}, not 100% -- check structural_grid.py.")
     with st.expander("Largest single positions (after splitting each layer across its tickers)"):
         top = result["position_weights"].head(25).rename("target weight").reset_index()
         top["target weight"] = top["target weight"].map(lambda x: f"{x:.2%}")
-        st.dataframe(top, use_container_width=True, hide_index=True)
+        st.dataframe(top, width="stretch", hide_index=True)
 
     with st.expander("Full layer breakdown"):
         layer_display = result["layer_totals"].copy()
         layer_display["effective_weight"] = layer_display["effective_weight"].map(lambda x: f"{x:.2%}")
-        st.dataframe(layer_display, use_container_width=True, hide_index=True)
+        st.dataframe(layer_display, width="stretch", hide_index=True)
 
 # ========================================================================
 # TAB 2: Correlation -- needs a ticker set + real price data
@@ -192,7 +192,7 @@ with tab_correlation:
                 text=corr_matrix.round(2).values, texttemplate="%{text}",
             ))
             fig.update_layout(height=max(400, 30 * corr_matrix.shape[0]), margin=dict(l=10, r=10, t=10, b=10))
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
             if clusters:
                 st.subheader(f"🔴 {len(clusters)} correlated cluster(s) (threshold ≥ {corr_threshold:.2f})")
@@ -209,7 +209,7 @@ with tab_correlation:
                 with st.expander("All flagged pairs"):
                     pairs_df = pd.DataFrame(pairs)
                     pairs_df["correlation"] = pairs_df["correlation"].map(lambda x: f"{x:.3f}")
-                    st.dataframe(pairs_df, use_container_width=True, hide_index=True)
+                    st.dataframe(pairs_df, width="stretch", hide_index=True)
 
             # Combined health verdict once both checks have run this session
             concentration_result = pe.check_concentration(flatten_universe())

@@ -548,7 +548,7 @@ grid_df = pd.DataFrame([
     {"Sleeve": k, "Base Weight": f"{BASE_GRID[k]*100:.1f}%", "Tilted Weight": f"{v*100:.1f}%"}
     for k, v in tilted_grid.items()
 ])
-st.dataframe(grid_df, hide_index=True, use_container_width=True)
+st.dataframe(grid_df, hide_index=True, width="stretch")
 
 st.markdown('<div class="sme-section-label">📉 Drawdown Tracking (from your logged history)</div>', unsafe_allow_html=True)
 if drawdown_status == "NO DATA":
@@ -562,7 +562,7 @@ with st.expander("📜 Logged history (session memory -- see hosting caveat in c
     if history_df.empty:
         st.caption("No snapshots logged yet.")
     else:
-        st.dataframe(history_df, hide_index=True, use_container_width=True)
+        st.dataframe(history_df, hide_index=True, width="stretch")
     st.caption("⚠️ This log writes to a local CSV file. On ephemeral hosting (e.g. Streamlit Community "
                "Cloud free tier), this can be wiped on redeploy/restart -- it is NOT guaranteed durable "
                "15-year storage as shipped. For genuine long-horizon persistence, point this at a real "

@@ -198,7 +198,7 @@ with tab_single:
                     {"Data": "Cash Flow", "Available": r["Cash Flow"]},
                     {"Data": "Shares Outstanding", "Available": r["Shares Outstanding"]},
                 ])
-                st.dataframe(check_df, use_container_width=True, hide_index=True)
+                st.dataframe(check_df, width="stretch", hide_index=True)
             else:
                 st.error(f"This ticker did not resolve in yfinance. {r['Notes']}")
 
@@ -226,13 +226,13 @@ with tab_batch:
                              "Quarterly Financials", "Balance Sheet", "Cash Flow", "Shares Outstanding"]
             st.dataframe(
                 df[display_cols].style.map(style_verdict, subset=["Verdict"]),
-                use_container_width=True, hide_index=True,
+                width="stretch", hide_index=True,
             )
 
             failed = df[df["Verdict"].str.contains("Failed|no usable data")]
             if not failed.empty:
                 with st.expander(f"⚠️ {len(failed)} ticker(s) failed -- error details"):
-                    st.dataframe(failed[["Ticker", "Notes"]], use_container_width=True, hide_index=True)
+                    st.dataframe(failed[["Ticker", "Notes"]], width="stretch", hide_index=True)
 
 # ----------------------------------------------------------------------
 # Verify the whole structural grid at once
@@ -272,13 +272,13 @@ with tab_grid:
                          "Quarterly Financials", "Balance Sheet", "Cash Flow", "Shares Outstanding"]
         st.dataframe(
             df[display_cols].style.map(style_verdict, subset=["Verdict"]),
-            use_container_width=True, hide_index=True,
+            width="stretch", hide_index=True,
         )
 
         failed = df[df["Verdict"].str.contains("Failed|no usable data")]
         if not failed.empty:
             st.error(f"🔴 {len(failed)} ticker(s) in your grid will not work. Fix these in structural_grid.py:")
-            st.dataframe(failed[["Ticker", "Notes"]], use_container_width=True, hide_index=True)
+            st.dataframe(failed[["Ticker", "Notes"]], width="stretch", hide_index=True)
         else:
             st.success("Every ticker in the grid resolved.")
 

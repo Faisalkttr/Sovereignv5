@@ -29,7 +29,7 @@ with st.expander("Status legend"):
 
 st.sidebar.title("🏗️ Quality Engine")
 ticker_input = st.sidebar.text_input("Ticker", value="AAPL").strip().upper()
-run_clicked = st.sidebar.button("Run Analysis", type="primary", use_container_width=True)
+run_clicked = st.sidebar.button("Run Analysis", type="primary", width="stretch")
 
 if not ticker_input:
     st.info("Enter a ticker in the sidebar and click **Run Analysis**.")
@@ -106,7 +106,7 @@ series = metrics.get("_series") or {}
 if series:
     with st.expander("Year-by-year history"):
         hist = pd.DataFrame({k: pd.Series(v) for k, v in series.items()}).sort_index(ascending=False)
-        st.dataframe(hist.style.format("{:.3f}", na_rep="n/a"), use_container_width=True)
+        st.dataframe(hist.style.format("{:.3f}", na_rep="n/a"), width="stretch")
 
 st.divider()
 
@@ -131,7 +131,7 @@ if chart_values:
     ))
     fig.update_layout(height=max(300, 34 * len(chart_values)), margin=dict(l=10, r=30, t=10, b=10), xaxis_range=[0, 105],
                        xaxis_title="Score", showlegend=False)
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 else:
     st.info("No component scores available to chart.")
 
@@ -148,7 +148,7 @@ with st.expander("Raw statement components"):
         return f"{v:,.4f}" if isinstance(v, float) and abs(v) < 1000 else f"{v:,.0f}"
 
     raw_df = pd.DataFrame([(k, _fmt_raw(v)) for k, v in raw.items()], columns=["Component", "Value"])
-    st.dataframe(raw_df, use_container_width=True, hide_index=True)
+    st.dataframe(raw_df, width="stretch", hide_index=True)
 
 st.caption(
     "Scored against an explicit, editable threshold policy (QUALITY_THRESHOLDS in "

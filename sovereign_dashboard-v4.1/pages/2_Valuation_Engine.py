@@ -407,7 +407,7 @@ if batch_mode:
                 style_batch_status,
                 subset=["Status Box"]
             ),
-            use_container_width=True,
+            width="stretch",
             hide_index=True
         )
 
@@ -930,7 +930,7 @@ if _analysis_ready:
             )
         )
 
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         # --------------------------------------------------------------
         # Chart Block 2: Dynamic Tracking Trace Bypassing Zero Faults
@@ -1019,7 +1019,7 @@ if _analysis_ready:
                 )
             )
 
-            st.plotly_chart(fig2, use_container_width=True)
+            st.plotly_chart(fig2, width="stretch")
 
         else:
             st.warning(
@@ -1094,7 +1094,7 @@ if _analysis_ready:
             height=400
         )
 
-        st.plotly_chart(fig3, use_container_width=True)
+        st.plotly_chart(fig3, width="stretch")
 
         with st.expander("📘 Systematic Framework Architecture Legend"):
             for stance, interpretation in STATUS_LEGEND.items():

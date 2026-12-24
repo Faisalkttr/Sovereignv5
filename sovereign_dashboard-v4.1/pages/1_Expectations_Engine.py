@@ -66,7 +66,7 @@ terminal_input = st.sidebar.number_input(
     "Terminal P/S (0 = historical median)", min_value=0.0, value=0.0, step=0.5,
     help="The sales multiple you assume the stock settles at. Default is the ticker's own historical median, "
          "one visible reference -- not an objectively correct fair-value multiple. Core/tactical status is not used.")
-run_clicked = st.sidebar.button("Run Analysis", type="primary", use_container_width=True)
+run_clicked = st.sidebar.button("Run Analysis", type="primary", width="stretch")
 
 with st.sidebar.expander("Status legend"):
     for label, description in SovereignExpectationsEngine.EXPECTATIONS_STATUS_LEGEND.items():
@@ -183,7 +183,7 @@ scen = pd.DataFrame({
     "Expected CAGR": [metrics["Expected CAGR Conservative"], metrics["Expected CAGR Base"], metrics["Expected CAGR Optimistic"]],
     "Execution gap": [metrics["Execution Gap Conservative"], metrics["Execution Gap Base"], metrics["Execution Gap Optimistic"]],
 })
-st.dataframe(scen.style.format({c: "{:.1%}" for c in scen.columns[1:]}, na_rep="n/a"), hide_index=True, use_container_width=True)
+st.dataframe(scen.style.format({c: "{:.1%}" for c in scen.columns[1:]}, na_rep="n/a"), hide_index=True, width="stretch")
 st.caption(
     f"Required CAGR at other terminal multiples -- P25: {fmt_pct(metrics['Required CAGR @ P25 Terminal'])}, "
     f"median: {fmt_pct(metrics['Required CAGR @ Median Terminal'])}, P75: {fmt_pct(metrics['Required CAGR @ P75 Terminal'])}. "
@@ -233,7 +233,7 @@ else:
         xaxis_title=None,
         showlegend=False,
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 st.divider()
 
@@ -246,10 +246,10 @@ with st.expander("Raw metrics"):
         [(k, v) for k, v in metrics.items()],
         columns=["Metric", "Value"],
     )
-    st.dataframe(metrics_df, use_container_width=True, hide_index=True)
+    st.dataframe(metrics_df, width="stretch", hide_index=True)
 
 with st.expander("Underlying price / revenue data (tail)"):
-    st.dataframe(df_data.tail(50), use_container_width=True)
+    st.dataframe(df_data.tail(50), width="stretch")
 
 st.caption(
     "Data sourced from Yahoo Finance via yfinance. Estimates and classifications "

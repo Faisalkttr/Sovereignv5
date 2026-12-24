@@ -539,7 +539,7 @@ with tab_grid:
     fixed_display.columns = ["Sleeve", "Target Weight", "Suggested $"]
     fixed_display["Target Weight"] = fixed_display["Target Weight"].map(lambda x: f"{x:.1%}")
     fixed_display["Suggested $"] = fixed_display["Suggested $"].map(lambda x: f"{x:,.0f}")
-    st.dataframe(fixed_display, use_container_width=True, hide_index=True)
+    st.dataframe(fixed_display, width="stretch", hide_index=True)
 
     st.divider()
 
@@ -609,7 +609,7 @@ with tab_grid:
         st.session_state["last_grid_scan_tickers"] = results_df["Ticker"].tolist()
 
         st.subheader("🏆 Ranked Conviction Output")
-        st.dataframe(format_results(results_df), use_container_width=True, hide_index=True)
+        st.dataframe(format_results(results_df), width="stretch", hide_index=True)
         st.download_button("⬇️ Download results (CSV)", results_df.to_csv(index=False).encode("utf-8"),
                            file_name="conviction_scan_grid.csv", mime="text/csv", key="dl_grid")
 
@@ -624,7 +624,7 @@ with tab_grid:
         failed = results_df[results_df["Notes"] != ""]
         if not failed.empty:
             with st.expander(f"⚠️ {len(failed)} ticker(s) had data issues"):
-                st.dataframe(failed[["Ticker", "Notes"]], use_container_width=True, hide_index=True)
+                st.dataframe(failed[["Ticker", "Notes"]], width="stretch", hide_index=True)
 
         st.caption(
             BLEND_CAPTION + " Engine Target $ = structural target weight x portfolio value x deployment multiplier "
@@ -723,14 +723,14 @@ with tab_adhoc:
         results_df = results_df[col_order]
 
         st.subheader("🏆 Ranked Conviction Output (ad-hoc)")
-        st.dataframe(format_results(results_df), use_container_width=True, hide_index=True)
+        st.dataframe(format_results(results_df), width="stretch", hide_index=True)
         st.download_button("⬇️ Download results (CSV)", results_df.to_csv(index=False).encode("utf-8"),
                            file_name="conviction_scan_adhoc.csv", mime="text/csv", key="dl_adhoc")
 
         failed = results_df[results_df["Notes"] != ""]
         if not failed.empty:
             with st.expander(f"⚠️ {len(failed)} ticker(s) had data issues"):
-                st.dataframe(failed[["Ticker", "Notes"]], use_container_width=True, hide_index=True)
+                st.dataframe(failed[["Ticker", "Notes"]], width="stretch", hide_index=True)
 
         st.caption(
             BLEND_CAPTION + (
