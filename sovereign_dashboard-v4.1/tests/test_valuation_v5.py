@@ -477,3 +477,10 @@ def test_stale_module_guard_detects_old_and_accepts_current():
     assert sp.stale_engine_modules([ve, qe, ee]) == []
     old = types.SimpleNamespace(__name__="old_engine", LOADED_POLICY_VERSION="2026.01-old")
     assert sp.stale_engine_modules([ve, old]) == ["old_engine"]
+
+
+def test_japanese_adrs_have_jpy_static_profiles():
+    from engines import valuation_engine as ve
+    for t in ("FANUY", "SHECY"):
+        p = ve.STATIC_PROFILES[t]
+        assert p["currency"] == "USD" and p["financialCurrency"] == "JPY" and p["sector"]

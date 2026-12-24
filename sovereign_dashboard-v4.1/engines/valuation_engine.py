@@ -1926,6 +1926,10 @@ STATIC_PROFILES = {
     "LULU": {"sector": "Consumer Cyclical", "industry": "Apparel Retail", "currency": "USD", "financialCurrency": "USD"},
     "NVO": {"sector": "Healthcare", "industry": "Drug Manufacturers - General", "currency": "USD", "financialCurrency": "DKK"},
     "FNV": {"sector": "Basic Materials", "industry": "Gold", "currency": "USD", "financialCurrency": "USD"},
+    # Japanese ADRs: priced in USD, statements in JPY. Without financialCurrency the FX step is skipped and
+    # yen cash/debt is compared with a dollar market cap (every EV goes negative -> blank series).
+    "FANUY": {"sector": "Industrials", "industry": "Specialty Industrial Machinery", "currency": "USD", "financialCurrency": "JPY"},
+    "SHECY": {"sector": "Basic Materials", "industry": "Specialty Chemicals", "currency": "USD", "financialCurrency": "JPY"},
 }
 
 
@@ -2558,7 +2562,11 @@ def _build_valuation_v2(ticker, years):
         if df_daily.empty:
             return (
                 None,
-                "Sector-aware valuation ratio computation produced completely blank observation horizons.",
+                "Sector-aware valuation ratio computation produced completely blank observation horizons."
+                + (" The statement currency is unknown for this ticker (Yahoo profile empty), so no FX conversion was "
+                   "applied; for an ADR whose statements are in another currency this is the usual cause. Add the "
+                   "symbol to STATIC_PROFILES with its financialCurrency."
+                   if not financial_currency else ""),
                 None,
                 fx_note,
                 sector,
