@@ -230,3 +230,33 @@ def test_grid_export_has_integrator_columns():
     src = pathlib.Path(__file__).resolve().parents[1].joinpath("Home.py").read_text()
     for col in ("Deployment Multiplier", "Macro Phase", "Macro Regime", "Policy Version"):
         assert f'"{col}"' in src
+
+
+def test_quality_with_no_cap_is_not_zeroed(monkeypatch):
+    import streamlit as st
+    st.cache_resource.clear()  # Home's scan cache would otherwise replay an earlier test's fetches
+    """A high-quality name returns deployment_cap=None ('no restriction'); it must keep its multiplier,
+    not be hit by the missing-engine ceiling (regression: all Fortress names were sized at 0)."""
+    _patch(monkeypatch)
+    monkeypatch.setattr(quality_engine, "compute_quality_score",
+                        lambda t, m: {"classification": "🟢", "quality_score": 92.0, "confidence_label": "High",
+                                      "deployment_cap": None})
+    at = AppTest.from_file(HOME, default_timeout=120).run()
+    at.multiselect(key="grid_sections").set_value(["INFRA"]).run()
+    at.button(key="grid_run").click().run()
+    assert not at.exception
+    metrics = {m.label: m.value for m in at.metric}
+    assert float(metrics["Recommended buy (after caps & holdings)"].replace(",", "")) > 0
+
+
+def test_quality_missing_still_hits_ceiling(monkeypatch):
+    import streamlit as st
+    st.cache_resource.clear()  # Home's scan cache would otherwise replay an earlier test's fetches
+    _patch(monkeypatch)
+    monkeypatch.setattr(quality_engine, "get_quality_data", lambda t: (None, "Yahoo unavailable"))
+    at = AppTest.from_file(HOME, default_timeout=120).run()
+    at.multiselect(key="grid_sections").set_value(["INFRA"]).run()
+    at.button(key="grid_run").click().run()
+    assert not at.exception
+    metrics = {m.label: m.value for m in at.metric}
+    assert float(metrics["Recommended buy (after caps & holdings)"].replace(",", "")) == 0

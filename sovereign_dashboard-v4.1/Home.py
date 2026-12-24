@@ -430,8 +430,10 @@ def _compute_engine_metrics(
                 effective_mult = min(effective_mult, 0.50)
             elif quality_score < 50:
                 effective_mult = min(effective_mult, 0.75)
-        else:
+        elif not qual_ok:
+            # No usable Quality result (failed fetch / insufficient evidence): apply the missing-engine ceiling.
             effective_mult = min(effective_mult, miss["quality"])
+        # else: Quality reported and carries no cap (NaN cap = "no restriction"): leave the multiplier alone.
 
         # Stored pre-macro so the (uncached) caller can apply the macro
         # overlay without needing to rerun the engines above.
