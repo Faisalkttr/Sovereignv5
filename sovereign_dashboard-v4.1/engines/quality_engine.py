@@ -43,6 +43,10 @@ from yf_data import (  # shared data layer (one implementation for all engines)
     get_ticker as _get_ticker, norm_label as _norm_label,
 )
 import yfinance as yf
+try:
+    from sovereign_policy import POLICY_VERSION as LOADED_POLICY_VERSION  # noqa: F401  (stale-module check)
+except Exception:
+    LOADED_POLICY_VERSION = None
 
 MODEL_VERSION = "v2.0"
 

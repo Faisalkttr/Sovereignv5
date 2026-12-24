@@ -467,3 +467,13 @@ def test_get_shares_full_returning_none_does_not_crash_the_build(monkeypatch):
     monkeypatch.setattr(ve, "INFO_RETRY_DELAYS", (0.0,))
     err = ve._build_valuation_v2("ISDE.L", 5)[1]
     assert "NoneType" not in str(err)
+
+
+def test_stale_module_guard_detects_old_and_accepts_current():
+    import types
+    import sovereign_policy as sp
+    from engines import valuation_engine as ve, quality_engine as qe, expectations_engine as ee
+    assert sp.deployed_policy_version() == sp.POLICY_VERSION
+    assert sp.stale_engine_modules([ve, qe, ee]) == []
+    old = types.SimpleNamespace(__name__="old_engine", LOADED_POLICY_VERSION="2026.01-old")
+    assert sp.stale_engine_modules([ve, old]) == ["old_engine"]

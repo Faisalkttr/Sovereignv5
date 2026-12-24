@@ -1450,6 +1450,7 @@ from yf_data import (  # shared data layer (one implementation for all engines)
 )
 
 # --- policy constants come from sovereign_policy.py (centralised, versioned, unbacktested) ---
+from sovereign_policy import POLICY_VERSION as LOADED_POLICY_VERSION  # noqa: E402,F401  (stale-module check)
 from sovereign_policy import (  # noqa: E402
     STATISTICAL as _STAT, DATA_CONFIDENCE as _CONF, DEPLOYMENT_CAPS as _CAPS,
     FUNDAMENTAL_CHECK as _FUND, HISTORY_INTEGRITY, POLICY_VERSION,

@@ -57,6 +57,21 @@ flatten_universe = _sg.flatten_universe
 
 st.set_page_config(page_title="Sovereign Conviction Engine", page_icon="🏆", layout="wide")
 
+# Stale-module guard: Streamlit Cloud keeps imported modules in memory across redeploys, so the
+# running engines can be older than the files on disk. Warn loudly rather than score silently.
+try:
+    import sovereign_policy as _sp
+    _stale = _sp.stale_engine_modules([valuation_engine, quality_engine, sys.modules.get("engines.expectations_engine")])
+    _disk = _sp.deployed_policy_version()
+except Exception:  # an old sovereign_policy without the helper is itself the stale case
+    _stale, _disk = ["sovereign_policy"], None
+if _stale:
+    st.error(
+        f"⚠️ Stale code is running: {', '.join(_stale)} loaded an older policy than the deployed files"
+        f"{f' ({_disk})' if _disk else ''}. Results below may use old rules. "
+        "Reboot the app (Manage app → Reboot app) and run the scan again."
+    )
+
 st.title("🏆 Sovereign Conviction Engine")
 st.caption(
     "Structural Grid + Valuation + Expectations + Quality engines -> ranked deployment table. "

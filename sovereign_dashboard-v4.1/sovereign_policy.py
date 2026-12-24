@@ -12,6 +12,27 @@ import numpy as np
 
 POLICY_VERSION = "2026.12-v5.1"
 
+
+def deployed_policy_version():
+    """POLICY_VERSION as written in the file on disk right now (not the copy loaded in memory).
+    Comparing it with what an engine loaded at import time exposes modules that Streamlit kept
+    in memory across a redeploy."""
+    import re
+    from pathlib import Path
+    try:
+        m = re.search(r'^POLICY_VERSION\s*=\s*"([^"]+)"', Path(__file__).read_text(), re.M)
+        return m.group(1) if m else None
+    except Exception:
+        return None
+
+
+def stale_engine_modules(modules):
+    """Names of engine modules whose loaded LOADED_POLICY_VERSION differs from the file on disk."""
+    disk = deployed_policy_version()
+    if not disk:
+        return []
+    return [getattr(m, "__name__", str(m)) for m in modules if getattr(m, "LOADED_POLICY_VERSION", None) != disk]
+
 # 1. Statistical classification thresholds (Valuation Engine)
 STATISTICAL = {
     "min_daily_observations": 30,

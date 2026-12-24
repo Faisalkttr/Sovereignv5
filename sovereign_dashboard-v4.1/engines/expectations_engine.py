@@ -6,6 +6,7 @@ import pandas as pd
 import yfinance as yf
 
 from sovereign_policy import EXPECTATIONS as _EXP, POLICY_VERSION
+from sovereign_policy import POLICY_VERSION as LOADED_POLICY_VERSION  # noqa: F401  (stale-module check)
 from yf_data import (  # shared data layer
     REVENUE_CANDIDATES as _REVENUE_CANDIDATES, REVENUE_EXCLUDE as _REVENUE_EXCLUDE,
     find_revenue_row, get_statement as _shared_get_statement, get_ticker as _get_ticker,
