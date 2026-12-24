@@ -70,7 +70,12 @@ QUALITY_STATUS_LEGEND = {
 # or property-level data (CET1, NPLs, AFFO, occupancy, reserves) cannot be
 # scored, so those profiles set manual_review=True instead of pretending.
 # ---------------------------------------------------------------------
-PROFILE_TICKER_OVERRIDES = {"FNV": "royalty", "WPM": "royalty", "TPL": "royalty"}
+PROFILE_TICKER_OVERRIDES = {
+    "FNV": "royalty", "WPM": "royalty", "TPL": "royalty",
+    # Yahoo files these under Financial Services, but they are operating businesses (a software/data company,
+    # a Bitcoin miner and a Bitcoin-treasury company), so the bank template (ROE/ROA/equity ratio) misreads them.
+    "FDS": "standard", "RIOT": "standard", "3350.T": "standard",
+}
 
 # (sector-or-industry substring, profile) -- first match wins, lower-cased.
 PROFILE_KEYWORDS = [

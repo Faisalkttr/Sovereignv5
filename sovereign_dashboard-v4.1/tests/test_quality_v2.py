@@ -145,3 +145,11 @@ def test_quality_page_renders_v2_result(monkeypatch):
     at.sidebar.button[0].click().run()
     assert not at.exception, [e.value for e in at.exception]
     assert any("Financial Strength" in m.label for m in at.metric)
+
+
+def test_financial_sector_operating_businesses_use_standard_profile():
+    from engines import quality_engine as qe
+    for t in ("FDS", "RIOT", "3350.T", "riot"):
+        assert qe.resolve_profile(t, "Financial Services", "Capital Markets") == "standard"
+    assert qe.resolve_profile("JPM", "Financial Services", "Banks - Diversified") == "financial"
+    assert qe.resolve_profile("FNV", "Basic Materials", "Gold") == "royalty"
